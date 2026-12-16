@@ -14,6 +14,7 @@ import {
   Gauge,
   Radio,
   Play,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../lib/tauri';
 import { useSettingsStore } from '../stores/useSettingsStore';
@@ -27,6 +28,7 @@ export const LocalModels: React.FC = () => {
   const [savedBanner, setSavedBanner] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [isRefreshingStatus, setIsRefreshingStatus] = useState(false);
 
   // Filter tabs
   const [speechFilter, setSpeechFilter] = useState<'all' | 'english' | 'multilingual' | 'flagship' | 'installed'>('all');
@@ -66,18 +68,21 @@ export const LocalModels: React.FC = () => {
     }
   };
 
-  const loadModels = async () => {
+  const loadModels = async (refresh = false) => {
+    if (refresh) setIsRefreshingStatus(true);
     try {
       const [sModels, lModels, status] = await Promise.all([
         api.listLocalSpeechModels(),
         api.listLocalLlmModels(),
-        api.getOfflineSystemStatus(),
+        api.getOfflineSystemStatus(refresh),
       ]);
       setSpeechModels(sModels);
       setLlmModels(lModels);
       setSysStatus(status);
     } catch (e) {
       console.error('Failed to load local models info', e);
+    } finally {
+      if (refresh) setIsRefreshingStatus(false);
     }
   };
 
@@ -233,7 +238,11 @@ export const LocalModels: React.FC = () => {
             </span>
             {sysStatus && !sysStatus.is_offline_ready ? (
               <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                SETUP REQUIRED (Install Runtime / Download Model)
+                {sysStatus.runtime_available === false
+                  ? 'SETUP REQUIRED (Install faster-whisper or whisper-cli)'
+                  : sysStatus.model_downloaded === false
+                    ? 'SETUP REQUIRED (Download Speech Model Below)'
+                    : 'SETUP REQUIRED (Install Runtime / Download Model)'}
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
@@ -243,11 +252,33 @@ export const LocalModels: React.FC = () => {
             <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               0 CLOUD API CALLS
             </span>
+            <button
+              type="button"
+              onClick={() => loadModels(true)}
+              disabled={isRefreshingStatus}
+              className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 border border-white/10 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${isRefreshingStatus ? 'animate-spin' : ''}`} />
+              <span>Re-check Runtime</span>
+            </button>
           </div>
           <p className="text-xs text-zinc-300 leading-relaxed">
             All speech transcription, AI text cleanup, and keystroke injection execute exclusively on your local hardware. 
             Zero audio or text packets ever leave your machine. Functions with 100% feature completeness with physical Wi-Fi and Ethernet disconnected.
           </p>
+          {sysStatus && sysStatus.runtime_available === false && (
+            <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 space-y-1">
+              <p className="font-semibold">Local Speech Runtime Not Detected</p>
+              <p>
+                Install <code className="text-amber-100">whisper-cli</code> (e.g. <code className="text-amber-100">brew install whisper-cpp</code> on macOS or place <code className="text-amber-100">whisper-cli.exe</code> in <code className="text-amber-100">~/.amiyo-flow/bin</code>) or Python <code className="text-amber-100">faster-whisper</code> (<code className="text-amber-100">pip install faster-whisper</code>), then click <strong>Re-check Runtime</strong>.
+              </p>
+            </div>
+          )}
+          {sysStatus && sysStatus.model_downloaded === false && sysStatus.runtime_available !== false && (
+            <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200">
+              Runtime detected — download any speech model below (recommended: <code className="text-amber-100">base.en</code>) to go offline ready.
+            </div>
+          )}
         </div>
       </div>
 

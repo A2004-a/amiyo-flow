@@ -50,6 +50,7 @@ fn process_vad_samples(
 const MAX_RECORDING_SAMPLES: usize = 48000 * 60 * 60; // 1 hour cap at 48kHz
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn handle_mono_chunk(
     mono_samples: &[f32],
     is_recording_flag: &AtomicBool,
@@ -117,6 +118,12 @@ pub struct AudioEngine {
 // Explicitly implement Send and Sync since all internal fields are Send + Sync
 unsafe impl Send for AudioEngine {}
 unsafe impl Sync for AudioEngine {}
+
+impl Default for AudioEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl AudioEngine {
     pub fn new() -> Self {
@@ -526,7 +533,7 @@ pub fn suppress_background_noise_and_filter(samples: &mut [f32], sample_rate: u3
     // 1. 2nd-order Butterworth High-Pass Filter (85 Hz)
     let fc_hp = 85.0f32.min(fs * 0.45);
     let w0_hp = 2.0f32 * std::f32::consts::PI * fc_hp / fs;
-    let alpha_hp = w0_hp.sin() / (2.0f32 * 0.7071f32);
+    let alpha_hp = w0_hp.sin() / (2.0f32 * std::f32::consts::FRAC_1_SQRT_2);
     let cos_hp = w0_hp.cos();
 
     let hp_b0 = (1.0f32 + cos_hp) / 2.0f32;
@@ -640,7 +647,7 @@ pub fn apply_biquad_lowpass(samples: &mut [f32], sample_rate: u32, cutoff_hz: f3
     let fs = sample_rate as f32;
     let fc_lp = cutoff_hz.min(fs * 0.45);
     let w0_lp = 2.0f32 * std::f32::consts::PI * fc_lp / fs;
-    let alpha_lp = w0_lp.sin() / (2.0f32 * 0.7071f32);
+    let alpha_lp = w0_lp.sin() / (2.0f32 * std::f32::consts::FRAC_1_SQRT_2);
     let cos_lp = w0_lp.cos();
 
     let lp_a0 = 1.0f32 + alpha_lp;
@@ -706,7 +713,7 @@ pub fn encode_wav_16bit_mono(samples: &[f32], sample_rate: u32) -> Result<Vec<u8
     {
         let mut writer = WavWriter::new(&mut cursor, spec)?;
         for &sample in samples {
-            let clamped = sample.max(-1.0).min(1.0);
+            let clamped = sample.clamp(-1.0, 1.0);
             let s_i16 = (clamped * 32767.0) as i16;
             writer.write_sample(s_i16)?;
         }

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
+import { api, onDictationEvent } from '../lib/tauri';
 
 export const Settings: React.FC = () => {
   const { settings, devices, updateSetting, updateSettings, loadDevices, selectDevice } = useSettingsStore();
@@ -23,6 +24,19 @@ export const Settings: React.FC = () => {
 
   useEffect(() => {
     loadDevices();
+    api.getOfflineSystemStatus()
+      .then((status) => {
+        if (status.hotkey_error) {
+          setHotkeyError(status.hotkey_error);
+        }
+      })
+      .catch(() => {});
+    const unlistenHotkey = onDictationEvent<string>('amiyo-hotkey-error', (msg) => {
+      setHotkeyError(msg || null);
+    });
+    return () => {
+      unlistenHotkey();
+    };
   }, [loadDevices]);
 
   const hotkeys = [

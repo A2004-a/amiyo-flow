@@ -1,6 +1,6 @@
-/// Native Operating-System Secure Credential Storage Engine
-/// Uses Windows Credential Manager on Windows and Keychain Services on macOS.
-/// Under NO circumstances are raw API keys stored in plain text, SQLite, logs, or sent to frontend.
+// Native Operating-System Secure Credential Storage Engine
+// Uses Windows Credential Manager on Windows and Keychain Services on macOS.
+// Under NO circumstances are raw API keys stored in plain text, SQLite, logs, or sent to frontend.
 
 use keyring::Entry;
 

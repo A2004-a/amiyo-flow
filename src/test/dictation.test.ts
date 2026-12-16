@@ -536,4 +536,49 @@ describe('AMIYO FLOW Frontend Store & Pipeline Tests', () => {
     expect(dbRs).toContain('seed_version');
     expect(dbRs).toContain('conn.transaction()');
   });
+
+  it('verifies macOS Info.plist permissions, extended error retention, and actionable status banners', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    const infoPlist = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/Info.plist'), 'utf-8');
+    expect(infoPlist).toContain('NSMicrophoneUsageDescription');
+    expect(infoPlist).toContain('NSAppleEventsUsageDescription');
+
+    const dictStore = fs.readFileSync(path.resolve(__dirname, '../stores/useDictationStore.ts'), 'utf-8');
+    expect(dictStore).toContain('scheduleAutoReset(15000)');
+    expect(dictStore).not.toContain('scheduleAutoReset(2500)');
+
+    const dashboard = fs.readFileSync(path.resolve(__dirname, '../pages/Dashboard.tsx'), 'utf-8');
+    expect(dashboard).toContain('Dictation Error');
+    expect(dashboard).toContain('hotkeyWarning');
+
+    const localModels = fs.readFileSync(path.resolve(__dirname, '../pages/LocalModels.tsx'), 'utf-8');
+    expect(localModels).toContain('runtime_available');
+    expect(localModels).toContain('model_downloaded');
+    expect(localModels).toContain('Re-check Runtime');
+
+    const settingsPage = fs.readFileSync(path.resolve(__dirname, '../pages/Settings.tsx'), 'utf-8');
+    expect(settingsPage).toContain('amiyo-hotkey-error');
+    expect(settingsPage).toContain('getOfflineSystemStatus');
+  });
+
+  it('verifies Windows focus restoration, UIPI SendInput check, tray restore, and Windows CLI lookup', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    const inputRs = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/input/mod.rs'), 'utf-8');
+    expect(inputRs).toContain('if !use_clipboard || is_console');
+    expect(inputRs).not.toContain('text.len() <= 800');
+    expect(inputRs).toContain('Target application window was closed');
+    expect(inputRs).toContain('Windows blocked simulated keystrokes');
+
+    const libRs = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/lib.rs'), 'utf-8');
+    expect(libRs).toContain('restore_and_focus_window');
+    expect(libRs).toContain('is_minimized');
+
+    const sttRs = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/stt/mod.rs'), 'utf-8');
+    expect(sttRs).toContain('WindowsApps');
+    expect(sttRs).toContain('current_exe()');
+  });
 });

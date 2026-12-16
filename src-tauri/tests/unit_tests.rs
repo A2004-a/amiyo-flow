@@ -387,10 +387,12 @@ fn test_ai_router_defaults_and_mode_switching() {
     assert!(route.is_local);
 
     // In Cloud Mode, route should select configured cloud provider
-    let mut cloud_config = AiRouterConfig::default();
-    cloud_config.mode = AiOperatingMode::Cloud;
-    cloud_config.default_cloud_provider = "anthropic".to_string();
-    cloud_config.default_cloud_model = "claude-3-5-sonnet".to_string();
+    let cloud_config = AiRouterConfig {
+        mode: AiOperatingMode::Cloud,
+        default_cloud_provider: "anthropic".to_string(),
+        default_cloud_model: "claude-3-5-sonnet".to_string(),
+        ..Default::default()
+    };
 
     let route = AiRouter::resolve_route(&cloud_config, "reasoning");
     assert!(!route.is_local);
@@ -1512,8 +1514,10 @@ fn test_router_hybrid_dictation_and_db_settings_integrity() {
     use amiyo_flow_lib::ai::router::{AiOperatingMode, AiRouter, AiRouterConfig, TaskRoutingRule};
     use amiyo_flow_lib::db::Database;
 
-    let mut cfg = AiRouterConfig::default();
-    cfg.mode = AiOperatingMode::Hybrid;
+    let mut cfg = AiRouterConfig {
+        mode: AiOperatingMode::Hybrid,
+        ..Default::default()
+    };
     cfg.task_rules.insert(
         "dictation".to_string(),
         TaskRoutingRule {

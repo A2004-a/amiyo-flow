@@ -204,7 +204,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
             unlistenAudio: null,
             audioLevel: 0,
           });
-          scheduleAutoReset(2500);
+          scheduleAutoReset(15000);
         }
       })
     );
@@ -223,7 +223,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
           unlistenAudio: null,
           audioLevel: 0,
         });
-        scheduleAutoReset(2500);
+        scheduleAutoReset(15000);
       })
     );
 
@@ -281,7 +281,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
         unlistenAudio: null,
         audioLevel: 0,
       });
-      scheduleAutoReset(2500);
+      scheduleAutoReset(15000);
     }
   },
 
@@ -319,7 +319,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
           rawText: res.raw_text,
           cleanedText: res.cleaned_text,
         });
-        scheduleAutoReset(2500);
+        scheduleAutoReset(15000);
       }
     } catch (err: unknown) {
       const { timerInterval, unlistenAudio } = get();
@@ -332,7 +332,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
         unlistenAudio: null,
         audioLevel: 0,
       });
-      scheduleAutoReset(2500);
+      scheduleAutoReset(15000);
     }
   },
 

@@ -1,6 +1,6 @@
-/// Cloud AI Provider Adapter Architecture
-/// Implements individual adapters for:
-/// OpenAI, DeepSeek, Anthropic, Google Gemini, Groq, OpenRouter, Mistral, Together AI, Fireworks AI, and Custom endpoints.
+// Cloud AI Provider Adapter Architecture
+// Implements individual adapters for:
+// OpenAI, DeepSeek, Anthropic, Google Gemini, Groq, OpenRouter, Mistral, Together AI, Fireworks AI, and Custom endpoints.
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};

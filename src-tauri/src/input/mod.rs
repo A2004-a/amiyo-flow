@@ -132,40 +132,11 @@ pub mod win_impl {
                 return true;
             }
 
-            // Cancel any active system/context menu that could trap keystrokes (e.g. from Alt+Space)
-            let _ = SendMessageW(hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
+            // Cancel any active system/context menu that could trap keystrokes
             if foreground_hwnd.0 != (0 as _) {
                 let _ = SendMessageW(foreground_hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
             }
-
-            // Bypass Windows foreground lock timeout restriction via synthetic Alt pulse
-            let alt_tap = [
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(0x12), // VK_MENU
-                            wScan: 0,
-                            dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0),
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                },
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VIRTUAL_KEY(0x12),
-                            wScan: 0,
-                            dwFlags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dwExtraInfo: 0,
-                        },
-                    },
-                },
-            ];
-            SendInput(&alt_tap, std::mem::size_of::<INPUT>() as i32);
+            let _ = SendMessageW(hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
 
             let mut foreground_pid = 0u32;
             let foreground_thread = GetWindowThreadProcessId(foreground_hwnd, Some(&mut foreground_pid));
@@ -173,6 +144,7 @@ pub mod win_impl {
             let target_thread = GetWindowThreadProcessId(hwnd, Some(&mut target_pid));
             let current_thread = GetCurrentThreadId();
 
+            // Attempt AttachThreadInput + SetForegroundWindow first without tapping Alt (avoids triggering menu bars in Chromium/Notepad)
             if foreground_thread != 0 && current_thread != foreground_thread {
                 let _ = AttachThreadInput(current_thread, foreground_thread, true);
             }
@@ -181,7 +153,7 @@ pub mod win_impl {
             }
 
             let _ = BringWindowToTop(hwnd);
-            let res = SetForegroundWindow(hwnd);
+            let mut res = SetForegroundWindow(hwnd);
             let _ = SendMessageW(hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
 
             if target_thread != 0 && current_thread != target_thread {
@@ -191,8 +163,57 @@ pub mod win_impl {
                 let _ = AttachThreadInput(current_thread, foreground_thread, false);
             }
 
+            // Fallback: only if Windows foreground lock still blocked activation, pulse synthetic Alt and retry
+            if GetForegroundWindow() != hwnd && !res.as_bool() {
+                let alt_tap = [
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(0x12), // VK_MENU
+                                wScan: 0,
+                                dwFlags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0),
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    },
+                    INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(0x12),
+                                wScan: 0,
+                                dwFlags: KEYEVENTF_KEYUP,
+                                time: 0,
+                                dwExtraInfo: 0,
+                            },
+                        },
+                    },
+                ];
+                SendInput(&alt_tap, std::mem::size_of::<INPUT>() as i32);
+
+                if foreground_thread != 0 && current_thread != foreground_thread {
+                    let _ = AttachThreadInput(current_thread, foreground_thread, true);
+                }
+                if target_thread != 0 && current_thread != target_thread {
+                    let _ = AttachThreadInput(current_thread, target_thread, true);
+                }
+
+                let _ = BringWindowToTop(hwnd);
+                res = SetForegroundWindow(hwnd);
+                let _ = SendMessageW(hwnd, WM_CANCELMODE, WPARAM(0), LPARAM(0));
+
+                if target_thread != 0 && current_thread != target_thread {
+                    let _ = AttachThreadInput(current_thread, target_thread, false);
+                }
+                if foreground_thread != 0 && current_thread != foreground_thread {
+                    let _ = AttachThreadInput(current_thread, foreground_thread, false);
+                }
+            }
+
             sleep(Duration::from_millis(35));
-            res.as_bool()
+            GetForegroundWindow() == hwnd || res.as_bool()
         }
     }
 
@@ -307,7 +328,7 @@ pub mod win_impl {
         }
     }
 
-    pub fn simulate_ctrl_v() {
+    pub fn simulate_ctrl_v() -> bool {
         unsafe {
             release_all_modifiers();
 
@@ -340,7 +361,7 @@ pub mod win_impl {
                     },
                 },
             ];
-            SendInput(&key_down, std::mem::size_of::<INPUT>() as i32);
+            let down_sent = SendInput(&key_down, std::mem::size_of::<INPUT>() as i32);
 
             // Give Windows & Chromium/Electron event queue 25ms to register key-down
             sleep(Duration::from_millis(25));
@@ -371,11 +392,12 @@ pub mod win_impl {
                     },
                 },
             ];
-            SendInput(&key_up, std::mem::size_of::<INPUT>() as i32);
+            let up_sent = SendInput(&key_up, std::mem::size_of::<INPUT>() as i32);
+            down_sent > 0 && up_sent > 0
         }
     }
 
-    pub fn send_unicode_text(text: &str) {
+    pub fn send_unicode_text(text: &str) -> Result<(), String> {
         unsafe {
             let mut inputs = Vec::new();
             for c in text.chars() {
@@ -468,12 +490,17 @@ pub mod win_impl {
             if !inputs.is_empty() {
                 // Dispatch inputs in 64-event chunks with tiny yields to protect Chromium/Electron message queues
                 for chunk in inputs.chunks(64) {
-                    SendInput(chunk, std::mem::size_of::<INPUT>() as i32);
+                    let sent = SendInput(chunk, std::mem::size_of::<INPUT>() as i32);
+                    if sent == 0 {
+                        release_all_modifiers();
+                        return Err("Windows blocked simulated keystrokes (target app may be running as Administrator / elevated).".to_string());
+                    }
                     if inputs.len() > 64 {
                         sleep(Duration::from_millis(2));
                     }
                 }
             }
+            Ok(())
         }
     }
 
@@ -512,9 +539,15 @@ pub mod win_impl {
         release_all_modifiers();
 
         if target_hwnd != 0 {
+            if unsafe { !IsWindow(HWND(target_hwnd as *mut _)).as_bool() } {
+                return Err("Target application window was closed before text could be inserted.".to_string());
+            }
             let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
             if fg.0 as isize != target_hwnd {
-                activate_window(target_hwnd);
+                let activated = activate_window(target_hwnd);
+                if !activated && unsafe { GetForegroundWindow().0 as isize != target_hwnd } {
+                    return Err("Could not focus target window (it may be minimized or running as Administrator).".to_string());
+                }
                 sleep(Duration::from_millis(15));
             }
         }
@@ -524,20 +557,18 @@ pub mod win_impl {
 
         let is_console = is_legacy_console_window(target_hwnd);
 
-        // Win32 native SendInput Unicode dispatch (AGENTS.md Rule 3)
-        // By default or for standard text (<800 chars), inject directly into target cursor.
-        // This NEVER touches, clears, or modifies the user's OS clipboard, eliminating race conditions.
-        if !use_clipboard || is_console || text.len() <= 800 {
-            send_unicode_text(text);
-            return Ok(());
+        // Win32 native SendInput Unicode dispatch (recommended default, never alters clipboard).
+        // When user explicitly selects Clipboard Paste in Settings (and target isn't legacy cmd/conhost), honor Clipboard Paste.
+        if !use_clipboard || is_console {
+            return send_unicode_text(text);
         }
 
-        // Fallback for massive text blocks (>800 chars) when clipboard paste is explicitly chosen
+        // Clipboard Paste with preservation
         let old_clipboard = get_clipboard_text();
         let set_ok = set_clipboard_text(text);
         if set_ok {
             sleep(Duration::from_millis(30));
-            simulate_ctrl_v();
+            let pasted = simulate_ctrl_v();
             // Restore clipboard in background thread after target application (Chromium/Electron) reads it
             let delay = restore_delay_ms.max(350);
             std::thread::spawn(move || {
@@ -546,9 +577,12 @@ pub mod win_impl {
                     set_clipboard_text(prev);
                 }
             });
+            if !pasted {
+                return send_unicode_text(text);
+            }
         } else {
             // Seamlessly fall back to direct SendInput Unicode injection
-            send_unicode_text(text);
+            return send_unicode_text(text);
         }
 
         Ok(())

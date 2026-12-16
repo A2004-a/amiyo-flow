@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AMIYO FLOW requires microphone access to capture speech for on-device dictation and meeting transcription.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>AMIYO FLOW uses System Events to detect the active target application and insert dictated text at your cursor.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

@@ -26,17 +26,18 @@ import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 import { useDictationStore } from '../stores/useDictationStore';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { AudioVisualizer } from '../components/visualizer/AudioVisualizer';
-import { api, formatHotkeyDisplay } from '../lib/tauri';
+import { api, formatHotkeyDisplay, onDictationEvent } from '../lib/tauri';
 
 export const Dashboard: React.FC = () => {
   const { analytics, history, setActivePage, loadAll } = useWorkspaceStore();
-  const { state, audioLevel, startRecording, stopRecording } = useDictationStore();
+  const { state, audioLevel, errorMessage, startRecording, stopRecording, reset } = useDictationStore();
   const { settings } = useSettingsStore();
   const hotkeyDisplay = formatHotkeyDisplay(settings.hotkey);
 
   const [selectedApp, setSelectedApp] = useState<'claude' | 'chatgpt' | 'antigravity' | 'meet' | 'docs'>('claude');
   const [testingCountdown, setTestingCountdown] = useState<number | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [hotkeyWarning, setHotkeyWarning] = useState<string | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
 
   const recentHistory = history.slice(0, 4);
@@ -45,7 +46,18 @@ export const Dashboard: React.FC = () => {
     if (!useWorkspaceStore.getState().hasLoaded) {
       loadAll();
     }
+    api.getOfflineSystemStatus()
+      .then((status) => {
+        if (status.hotkey_error) {
+          setHotkeyWarning(status.hotkey_error);
+        }
+      })
+      .catch(() => {});
+    const unlistenHotkey = onDictationEvent<string>('amiyo-hotkey-error', (msg) => {
+      setHotkeyWarning(msg || null);
+    });
     return () => {
+      unlistenHotkey();
       if (countdownIntervalRef.current) {
         window.clearInterval(countdownIntervalRef.current);
       }
@@ -232,6 +244,59 @@ export const Dashboard: React.FC = () => {
               barCount={32}
               height={28}
             />
+          </div>
+        )}
+
+        {/* Actionable Dictation Error Banner */}
+        {state === 'failed' && errorMessage && (
+          <div className="mt-4 pt-4 border-t border-rose-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-rose-950/30 border border-rose-500/30 rounded-xl p-3.5">
+            <div className="flex items-start gap-2.5 text-xs text-rose-200">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-rose-300">Dictation Error</p>
+                <p className="text-rose-200/90 leading-relaxed">{errorMessage}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActivePage('local-models')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                Check Models
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePage('settings')}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                Settings
+              </button>
+              <button
+                type="button"
+                onClick={reset}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-[11px] font-semibold transition-colors cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Global Hotkey Conflict Warning */}
+        {hotkeyWarning && (
+          <div className="mt-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-950/30 border border-amber-500/30 rounded-xl px-3.5 py-2.5 text-xs text-amber-200">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>{hotkeyWarning}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActivePage('settings')}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 text-[11px] font-semibold transition-colors cursor-pointer self-start sm:self-auto shrink-0"
+            >
+              Change Hotkey
+            </button>
           </div>
         )}
       </div>

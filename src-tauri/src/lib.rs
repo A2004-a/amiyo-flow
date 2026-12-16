@@ -37,6 +37,15 @@ pub struct AppState {
     pub hotkey_held: Arc<AtomicBool>,
     pub is_processing: Arc<AtomicBool>,
     pub last_dictation_meta: Arc<Mutex<Option<LastDictationMeta>>>,
+    pub hotkey_error: Arc<Mutex<Option<String>>>,
+}
+
+pub fn restore_and_focus_window(w: &tauri::WebviewWindow) {
+    if w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
 }
 
 pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -75,15 +84,13 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }
             "dashboard" => {
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
+                    restore_and_focus_window(&w);
                 }
                 let _ = app.emit("amiyo-navigate", "dashboard");
             }
             "settings" => {
                 if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
+                    restore_and_focus_window(&w);
                 }
                 let _ = app.emit("amiyo-navigate", "settings");
             }
@@ -101,11 +108,10 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             {
                 let app = tray.app_handle();
                 if let Some(w) = app.get_webview_window("main") {
-                    if w.is_visible().unwrap_or(false) {
+                    if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
                         let _ = w.hide();
                     } else {
-                        let _ = w.show();
-                        let _ = w.set_focus();
+                        restore_and_focus_window(&w);
                     }
                 }
             }
@@ -119,8 +125,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.set_focus();
+                restore_and_focus_window(&w);
             }
         }))
         .plugin(tauri_plugin_notification::init())
@@ -155,6 +160,7 @@ pub fn run() {
                 hotkey_held: Arc::new(AtomicBool::new(false)),
                 is_processing: Arc::new(AtomicBool::new(false)),
                 last_dictation_meta: Arc::new(Mutex::new(None)),
+                hotkey_error: Arc::new(Mutex::new(None)),
             };
 
             app.manage(state);
@@ -245,10 +251,19 @@ pub fn run() {
 
             if let Ok(shortcut) = shortcut_str.parse::<Shortcut>() {
                 if let Err(e) = handle.global_shortcut().register(shortcut) {
-                    eprintln!("Failed to register primary hotkey '{}': {}", shortcut_str, e);
+                    let msg = format!(
+                        "Global shortcut '{}' could not be registered (it may conflict with an OS shortcut): {}",
+                        shortcut_str, e
+                    );
+                    eprintln!("{}", msg);
+                    *handle.state::<AppState>().hotkey_error.lock() = Some(msg.clone());
+                    let _ = handle.emit("amiyo-hotkey-error", &msg);
                 }
             } else if let Ok(fallback) = "Control+Space".parse::<Shortcut>() {
-                let _ = handle.global_shortcut().register(fallback);
+                if let Err(e) = handle.global_shortcut().register(fallback) {
+                    let msg = format!("Global shortcut 'Control+Space' failed: {}", e);
+                    *handle.state::<AppState>().hotkey_error.lock() = Some(msg);
+                }
             }
 
             if let Some(main_win) = app.get_webview_window("main") {

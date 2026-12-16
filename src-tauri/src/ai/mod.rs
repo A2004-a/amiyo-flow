@@ -1,5 +1,5 @@
-/// Local On-Device AI Text Intelligence Engine (llama.cpp & Heuristic NLP)
-/// Operates 100% locally with ZERO external network calls.
+// Local On-Device AI Text Intelligence Engine (llama.cpp & Heuristic NLP)
+// Operates 100% locally with ZERO external network calls.
 
 pub mod ollama;
 pub mod providers;
@@ -122,6 +122,7 @@ pub async fn clean_transcript(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn clean_transcript_with_options(
     model_id: &str,
     custom_model_path: Option<&str>,
@@ -211,6 +212,7 @@ pub async fn clean_transcript_routed(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn clean_transcript_routed_with_options(
     router_config: &router::AiRouterConfig,
     raw_text: &str,
@@ -239,6 +241,7 @@ pub async fn clean_transcript_routed_with_options(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn clean_transcript_routed_with_custom(
     router_config: &router::AiRouterConfig,
     raw_text: &str,
@@ -269,6 +272,7 @@ pub async fn clean_transcript_routed_with_custom(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn clean_transcript_routed_full(
     router_config: &router::AiRouterConfig,
     raw_text: &str,
@@ -481,17 +485,36 @@ fn find_local_llama_cli() -> Option<PathBuf> {
     };
 
     let home = get_user_home();
-    let search_dirs = vec![
+    let mut search_dirs = vec![
         home.join(".amiyo-flow").join("bin"),
         PathBuf::from("resources").join("bin"),
         PathBuf::from("."),
     ];
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        search_dirs.push(exe_dir.join("resources").join("bin"));
+        search_dirs.push(exe_dir.join("bin"));
+        search_dirs.push(exe_dir);
+    }
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        search_dirs.push(PathBuf::from(local_app_data).join("AMIYO FLOW").join("bin"));
+    }
 
     for dir in search_dirs {
         for name in &candidate_names {
             let p = dir.join(name);
-            if p.exists() {
+            if p.is_file() {
                 return Some(p);
+            }
+        }
+    }
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for name in &candidate_names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
             }
         }
     }
@@ -596,11 +619,11 @@ pub fn is_interrogative_sentence(sentence: &str) -> bool {
     ];
     if single_starters.contains(&clean_first) {
         // Exclude declarative noun/relative clauses: "what we need...", "how it works...", "what I want..."
-        if words.len() >= 2 && (words[1] == "we" || words[1] == "it" || words[1] == "they" || words[1] == "i") {
-            // declarative clause
-        } else if words.len() >= 3 && words[1] == "you" && words[2..].iter().any(|&w| w == "is" || w == "was" || w == "are" || w == "were") {
-            // declarative clause
-        } else {
+        let is_declarative_pronoun = words.len() >= 2 && matches!(words[1], "we" | "it" | "they" | "i");
+        let is_declarative_you = words.len() >= 3
+            && words[1] == "you"
+            && words[2..].iter().any(|&w| matches!(w, "is" | "was" | "are" | "were"));
+        if !is_declarative_pronoun && !is_declarative_you {
             return true;
         }
     }
@@ -627,7 +650,7 @@ pub fn is_interrogative_sentence(sentence: &str) -> bool {
     }
 
     // 3. Trailing interrogative tag or compound question clause (e.g. "...can you build this", "...what do you think")
-    for clause in lower.rsplit(|c| c == ',' || c == ';' || c == '-' || c == ':') {
+    if let Some(clause) = lower.rsplit([',', ';', '-', ':']).next() {
         let clause_words: Vec<&str> = clause.split_whitespace().collect();
         if clause_words.len() >= 2 {
             let c_first = clause_words[0].trim_matches(|c: char| !c.is_alphanumeric());
@@ -636,11 +659,10 @@ pub fn is_interrogative_sentence(sentence: &str) -> bool {
             if AUX_STARTERS.contains(&c_two.as_str()) {
                 return true;
             }
-            if single_starters.contains(&c_first) && (c_second == "do" || c_second == "does" || c_second == "did" || c_second == "can" || c_second == "is" || c_second == "are") {
+            if single_starters.contains(&c_first) && matches!(c_second, "do" | "does" | "did" | "can" | "is" | "are") {
                 return true;
             }
         }
-        break; // Only evaluate the final trailing clause
     }
 
     false
@@ -818,7 +840,7 @@ pub fn resolve_pivot_backtrack(before: &str, replacement: &str) -> Option<String
                             let clean_next = next_word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
                             let skip_digression_starters = ["using", "with", "for", "and", "but", "in", "at", "by", "from"];
                             if !skip_digression_starters.contains(&clean_next.as_str()) {
-                                return Some(format!("{}{}{}", prefix, repl_trimmed, format!(" {}", next_word)));
+                                return Some(format!("{}{} {}", prefix, repl_trimmed, next_word));
                             }
                         }
                         return Some(format!("{}{}", prefix, repl_trimmed));
@@ -1446,7 +1468,7 @@ pub fn heuristic_cleanup_full_with_app(
         for line in text.split('\n') {
             let mut trimmed = line.trim();
             // Trim leading punctuation left behind by removed fillers (e.g. ", we can deploy" -> "we can deploy")
-            trimmed = trimmed.trim_start_matches(|c: char| c == ',' || c == ';' || c == ':' || c == '.' || c == '-' || c == ' ');
+            trimmed = trimmed.trim_start_matches([',', ';', ':', '.', '-', ' ']);
             if trimmed.is_empty() {
                 lines.push(String::new());
                 continue;
@@ -2100,7 +2122,7 @@ pub fn apply_dictionary(text: &str, dictionary: &[crate::db::DictionaryItem]) ->
         .iter()
         .filter(|d| !d.word.trim().is_empty() && !d.replacement.trim().is_empty())
         .collect();
-    sorted.sort_by(|a, b| b.word.trim().len().cmp(&a.word.trim().len()));
+    sorted.sort_by_key(|item| std::cmp::Reverse(item.word.trim().len()));
 
     let mut result = text.to_string();
     for item in sorted {
@@ -2416,7 +2438,7 @@ pub fn transform_to_email_format(text: &str) -> String {
 
 /// Applies writing style formatting
 pub fn apply_style_formatting(text: &str, style: &str, _target_app: &str) -> String {
-    match style.to_lowercase().replace('-', " ").replace('_', " ").trim() {
+    match style.to_lowercase().replace(['-', '_'], " ").trim() {
         "casual" => {
             text.trim_end_matches('.').to_string()
         }
@@ -2486,7 +2508,7 @@ pub async fn generate_meeting_summary(raw_transcript: &str) -> Result<crate::db:
     let sentence_regex = Regex::new(r#"(?:\.\s+|\?\s+|\!\s+|\;\s+|\n+|(?:^|\n)\s*[-*•]\s*|(?:^|\n)\s*\d+\.\s*)"#).unwrap();
     let sentences: Vec<String> = sentence_regex
         .split(&cleaned)
-        .map(|s| s.trim().trim_start_matches(|c: char| c == '-' || c == '*' || c == '•' || c == '.' || c == ' '))
+        .map(|s| s.trim().trim_start_matches(['-', '*', '•', '.', ' ']))
         .map(|s| s.trim())
         .filter(|s| s.len() > 3)
         .map(|s| {

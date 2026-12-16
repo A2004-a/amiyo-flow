@@ -408,8 +408,8 @@ export const api = {
     ];
   },
 
-  getOfflineSystemStatus: async (): Promise<OfflineSystemStatus> => {
-    if (isTauri()) return invoke('get_offline_system_status');
+  getOfflineSystemStatus: async (refresh = false): Promise<OfflineSystemStatus> => {
+    if (isTauri()) return invoke('get_offline_system_status', { refresh });
     return {
       is_offline_ready: true,
       active_stt_engine: 'whisper.cpp (base.en)',
@@ -418,6 +418,9 @@ export const api = {
       memory_allocated_mb: 145,
       cpu_threads: 8,
       metal_or_cuda_available: false,
+      model_downloaded: true,
+      runtime_available: true,
+      hotkey_error: null,
     };
   },
 

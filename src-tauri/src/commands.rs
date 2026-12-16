@@ -91,15 +91,19 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
     if let Some(fg) = input::get_foreground_window() {
         let lower_proc = fg.process_name.to_lowercase();
         let lower_title = fg.title.to_lowercase();
-        let is_pill = lower_title.contains("pill");
+        let main_focused = app_handle
+            .get_webview_window("main")
+            .and_then(|w| w.is_focused().ok())
+            .unwrap_or(false);
+        let is_pill = lower_title.contains("pill") || (!main_focused && (lower_proc.contains("amiyo") || lower_title.contains("amiyo")));
         let is_amiyo = lower_proc.contains("amiyo") || lower_title.contains("amiyo") || is_pill;
 
         if !is_amiyo && fg.hwnd != 0 {
             *state.target_hwnd.lock() = fg.hwnd;
             *state.target_app_name.lock() = fg.process_name;
             *state.target_app_title.lock() = fg.title;
-        } else if is_amiyo && !is_pill {
-            // Recording initiated directly from AMIYO FLOW workspace (e.g., Live Studio / Dashboard):
+        } else if is_amiyo && main_focused && !lower_title.contains("pill") {
+            // Recording initiated directly from AMIYO FLOW main workspace (Live Studio / Dashboard):
             // clear any stale prior external target so we don't hijack focus back to an old window.
             *state.target_hwnd.lock() = 0;
             *state.target_app_name.lock() = "AMIYO FLOW".to_string();
@@ -303,7 +307,7 @@ async fn finalize_recording_internal(
     let style = settings.get("style").cloned().unwrap_or_else(|| "Professional".to_string());
     let language = settings.get("language").cloned().unwrap_or_else(|| "auto".to_string());
     let auto_insert = settings.get("auto_insert").map(|v| v == "true").unwrap_or(true);
-    let use_clipboard = settings.get("use_clipboard").map(|v| v == "true").unwrap_or(true);
+    let use_clipboard = settings.get("use_clipboard").map(|v| v == "true").unwrap_or(false);
     let restore_delay_ms: u64 = settings
         .get("restore_clipboard_delay_ms")
         .and_then(|v| v.parse().ok())
@@ -810,8 +814,11 @@ pub fn save_settings(app_handle: AppHandle, settings: HashMap<String, String>, s
                     let _ = app_handle.global_shortcut().register(prev_sc);
                 }
             }
-            return Err(format!("Failed to register hotkey '{}': {}", new_hotkey, e));
+            let err_msg = format!("Failed to register hotkey '{}': {}", new_hotkey, e);
+            *state.hotkey_error.lock() = Some(err_msg.clone());
+            return Err(err_msg);
         }
+        *state.hotkey_error.lock() = None;
     }
 
     for (k, v) in &settings {
@@ -846,6 +853,12 @@ pub struct OfflineSystemStatus {
     pub memory_allocated_mb: u32,
     pub cpu_threads: usize,
     pub metal_or_cuda_available: bool,
+    #[serde(default)]
+    pub model_downloaded: bool,
+    #[serde(default)]
+    pub runtime_available: bool,
+    #[serde(default)]
+    pub hotkey_error: Option<String>,
 }
 
 #[tauri::command]
@@ -859,9 +872,17 @@ pub fn list_local_llm_models() -> Vec<ai::LocalLlmModelInfo> {
 }
 
 #[tauri::command]
-pub async fn get_offline_system_status(state: State<'_, AppState>) -> Result<OfflineSystemStatus, String> {
+pub async fn get_offline_system_status(
+    refresh: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<OfflineSystemStatus, String> {
     let settings = state.db.get_all_settings().unwrap_or_default();
+    let hotkey_error = state.hotkey_error.lock().clone();
+    let should_refresh = refresh.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
+        if should_refresh {
+            stt::invalidate_runtime_cache();
+        }
         let stt = settings.get("local_stt_model").cloned().unwrap_or_else(|| "base.en".to_string());
         let llm = settings.get("local_llm_model").cloned().unwrap_or_else(|| "heuristic-rule-engine".to_string());
         let models = stt::list_local_speech_models();
@@ -884,6 +905,9 @@ pub async fn get_offline_system_status(state: State<'_, AppState>) -> Result<Off
             memory_allocated_mb: if llm == "heuristic-rule-engine" { 145 } else { 480 },
             cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
             metal_or_cuda_available: cfg!(target_os = "macos"),
+            model_downloaded,
+            runtime_available: runtime_ready,
+            hotkey_error,
         }
     })
     .await
@@ -929,11 +953,10 @@ pub fn toggle_pill_window(app_handle: AppHandle) {
 #[tauri::command]
 pub fn toggle_main_window(app_handle: AppHandle) {
     if let Some(main) = app_handle.get_webview_window("main") {
-        if main.is_visible().unwrap_or(false) {
+        if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(false) {
             let _ = main.hide();
         } else {
-            let _ = main.show();
-            let _ = main.set_focus();
+            crate::restore_and_focus_window(&main);
         }
     }
 }

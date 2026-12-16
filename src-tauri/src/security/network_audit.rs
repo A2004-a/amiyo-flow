@@ -1,6 +1,6 @@
-/// Privacy & Network Audit Log Engine
-/// Tracks all outbound AI requests (metadata only).
-/// Under NO circumstances are API keys, authorization headers, or private user text recorded.
+// Privacy & Network Audit Log Engine
+// Tracks all outbound AI requests (metadata only).
+// Under NO circumstances are API keys, authorization headers, or private user text recorded.
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,12 @@ pub struct NetworkAuditEvent {
 #[derive(Clone)]
 pub struct NetworkAuditor {
     events: Arc<Mutex<Vec<NetworkAuditEvent>>>,
+}
+
+impl Default for NetworkAuditor {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NetworkAuditor {

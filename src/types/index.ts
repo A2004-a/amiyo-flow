@@ -114,6 +114,9 @@ export interface OfflineSystemStatus {
   memory_allocated_mb: number;
   cpu_threads: number;
   metal_or_cuda_available: boolean;
+  model_downloaded?: boolean;
+  runtime_available?: boolean;
+  hotkey_error?: string | null;
 }
 
 export interface AppSettings {

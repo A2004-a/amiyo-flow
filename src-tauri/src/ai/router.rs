@@ -1,25 +1,20 @@
-/// Intelligent AI Routing Engine
-/// Enforces user-controlled routing across Local AI (Ollama), Cloud AI, and Hybrid modes.
-/// Strictly blocks unauthorized cloud calls and records all routing decisions in the audit log.
+// Intelligent AI Routing Engine
+// Enforces user-controlled routing across Local AI (Ollama), Cloud AI, and Hybrid modes.
+// Strictly blocks unauthorized cloud calls and records all routing decisions in the audit log.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "PascalCase")]
 pub enum AiOperatingMode {
     #[serde(alias = "local")]
+    #[default]
     Local,
     #[serde(alias = "cloud")]
     Cloud,
     #[serde(alias = "hybrid")]
     Hybrid,
-}
-
-impl Default for AiOperatingMode {
-    fn default() -> Self {
-        Self::Local
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,8 +166,10 @@ mod tests {
 
     #[test]
     fn test_router_local_mode_enforces_local() {
-        let mut config = AiRouterConfig::default();
-        config.mode = AiOperatingMode::Local;
+        let config = AiRouterConfig {
+            mode: AiOperatingMode::Local,
+            ..Default::default()
+        };
 
         let route = AiRouter::resolve_route(&config, "academic");
         assert!(route.is_local);
@@ -181,10 +178,12 @@ mod tests {
 
     #[test]
     fn test_router_cloud_mode_enforces_cloud() {
-        let mut config = AiRouterConfig::default();
-        config.mode = AiOperatingMode::Cloud;
-        config.default_cloud_provider = "deepseek".to_string();
-        config.default_cloud_model = "deepseek-chat".to_string();
+        let config = AiRouterConfig {
+            mode: AiOperatingMode::Cloud,
+            default_cloud_provider: "deepseek".to_string(),
+            default_cloud_model: "deepseek-chat".to_string(),
+            ..Default::default()
+        };
 
         let route = AiRouter::resolve_route(&config, "general");
         assert!(!route.is_local);
@@ -193,8 +192,10 @@ mod tests {
 
     #[test]
     fn test_router_hybrid_mode_routes_by_task() {
-        let mut config = AiRouterConfig::default();
-        config.mode = AiOperatingMode::Hybrid;
+        let config = AiRouterConfig {
+            mode: AiOperatingMode::Hybrid,
+            ..Default::default()
+        };
 
         let grammar_route = AiRouter::resolve_route(&config, "grammar");
         assert!(grammar_route.is_local);

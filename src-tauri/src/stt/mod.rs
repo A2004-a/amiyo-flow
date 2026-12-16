@@ -1,5 +1,5 @@
-/// Local On-Device Speech Recognition Engine (whisper.cpp architecture)
-/// Operates 100% locally with ZERO external network calls during transcription.
+// Local On-Device Speech Recognition Engine (whisper.cpp architecture)
+// Operates 100% locally with ZERO external network calls during transcription.
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -32,11 +32,18 @@ fn resolve_in_path(name: &str) -> Option<PathBuf> {
     if p.is_absolute() && p.exists() {
         return Some(p.to_path_buf());
     }
+    let has_ext = p.extension().is_some();
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+            if cfg!(windows) && !has_ext {
+                let exe_candidate = dir.join(format!("{}.exe", name));
+                if exe_candidate.is_file() {
+                    return Some(exe_candidate);
+                }
             }
         }
     }
@@ -56,13 +63,17 @@ pub fn is_local_stt_runtime_available() -> bool {
 
 /// Creates a Command that suppresses console window creation on Windows
 pub fn create_silent_command<P: AsRef<std::ffi::OsStr>>(program: P) -> Command {
-    let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(program);
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd
     }
-    cmd
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(program)
+    }
 }
 
 /// Warms up the local speech engine in the background during recording
@@ -393,19 +404,30 @@ pub fn find_python() -> Option<PathBuf> {
     raw_candidates.push(home.join(".amiyo-flow").join("venv").join("Scripts").join("python.exe"));
     raw_candidates.push(home.join(".amiyo-flow").join("venv").join("bin").join("python3"));
 
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let base_py = PathBuf::from(&local_app_data).join("Programs").join("Python");
+        for py_ver in &["Python315", "Python314", "Python313", "Python312", "Python311", "Python310"] {
+            let base = base_py.join(py_ver);
+            raw_candidates.push(base.join("pythonw.exe"));
+            raw_candidates.push(base.join("python.exe"));
+        }
+    }
     if let Ok(profile) = std::env::var("USERPROFILE") {
         let p = PathBuf::from(&profile);
-        for py_ver in &["Python315", "Python314", "Python313", "Python312", "Python311"] {
+        for py_ver in &["Python315", "Python314", "Python313", "Python312", "Python311", "Python310"] {
             let base = p.join("AppData").join("Local").join("Programs").join("Python").join(py_ver);
             raw_candidates.push(base.join("pythonw.exe"));
             raw_candidates.push(base.join("python.exe"));
         }
     }
     #[cfg(target_os = "windows")]
-    for py_ver in &["Python314", "Python315", "Python313", "Python312"] {
+    for py_ver in &["Python315", "Python314", "Python313", "Python312", "Python311", "Python310"] {
         let base = PathBuf::from(format!("C:\\{}", py_ver));
         raw_candidates.push(base.join("pythonw.exe"));
         raw_candidates.push(base.join("python.exe"));
+        let pf_base = PathBuf::from(format!("C:\\Program Files\\{}", py_ver));
+        raw_candidates.push(pf_base.join("pythonw.exe"));
+        raw_candidates.push(pf_base.join("python.exe"));
     }
 
     // macOS & Linux standard locations
@@ -440,6 +462,14 @@ pub fn find_python() -> Option<PathBuf> {
         } else {
             candidate
         };
+
+        // Skip 0-byte Microsoft Store WindowsApps app-execution alias stubs
+        if cfg!(windows)
+            && effective_candidate.to_string_lossy().contains("WindowsApps")
+            && fs::metadata(&effective_candidate).map(|m| m.len() == 0).unwrap_or(false)
+        {
+            continue;
+        }
 
         let mut cmd = create_silent_command(&effective_candidate);
         cmd.arg("-c").arg("import faster_whisper");
@@ -778,11 +808,19 @@ fn find_local_whisper_cli() -> Option<PathBuf> {
     };
 
     let home = get_user_home();
-    let search_dirs = vec![
+    let mut search_dirs = vec![
         home.join(".amiyo-flow").join("bin"),
         PathBuf::from("resources").join("bin"),
         PathBuf::from("."),
     ];
+    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        search_dirs.push(exe_dir.join("resources").join("bin"));
+        search_dirs.push(exe_dir.join("bin"));
+        search_dirs.push(exe_dir);
+    }
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        search_dirs.push(PathBuf::from(local_app_data).join("AMIYO FLOW").join("bin"));
+    }
 
     let mut found: Option<PathBuf> = None;
     'outer: for dir in search_dirs {

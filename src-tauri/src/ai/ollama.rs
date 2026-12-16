@@ -1,6 +1,6 @@
-/// Native Local Ollama Client Integration
-/// Connects to local Ollama runtime (default: http://localhost:11434)
-/// Provides local model discovery, status inspection, and prompt generation.
+// Native Local Ollama Client Integration
+// Connects to local Ollama runtime (default: http://localhost:11434)
+// Provides local model discovery, status inspection, and prompt generation.
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};

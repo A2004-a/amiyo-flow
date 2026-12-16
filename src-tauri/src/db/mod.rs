@@ -303,10 +303,8 @@ impl Database {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut map = std::collections::HashMap::new();
-        for r in rows {
-            if let Ok((k, v)) = r {
-                map.insert(k, v);
-            }
+        for (k, v) in rows.flatten() {
+            map.insert(k, v);
         }
         Ok(map)
     }
@@ -351,10 +349,8 @@ impl Database {
             })
         })?;
         let mut items = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                items.push(item);
-            }
+        for item in rows.flatten() {
+            items.push(item);
         }
         Ok(items)
     }
@@ -385,10 +381,8 @@ impl Database {
             })
         })?;
         let mut items = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                items.push(item);
-            }
+        for item in rows.flatten() {
+            items.push(item);
         }
         Ok(items)
     }
@@ -438,10 +432,8 @@ impl Database {
             })
         })?;
         let mut items = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                items.push(item);
-            }
+        for item in rows.flatten() {
+            items.push(item);
         }
         Ok(items)
     }
@@ -498,10 +490,8 @@ impl Database {
             })
         })?;
         let mut items = Vec::new();
-        for r in rows {
-            if let Ok(item) = r {
-                items.push(item);
-            }
+        for item in rows.flatten() {
+            items.push(item);
         }
         Ok(items)
     }
