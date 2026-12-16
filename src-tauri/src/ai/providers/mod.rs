@@ -261,8 +261,15 @@ struct AnthropicBlock {
 
 // Gemini generateContent schema
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct GeminiReq {
     contents: Vec<GeminiContent>,
+    generation_config: GeminiGenConfig,
+}
+
+#[derive(Serialize)]
+struct GeminiGenConfig {
+    temperature: f32,
 }
 
 #[derive(Serialize)]
@@ -366,7 +373,7 @@ impl CloudAIClient {
             }
 
             "gemini" => {
-                let m = if model.is_empty() { "gemini-1.5-flash" } else { model };
+                let m = if model.is_empty() { "gemini-2.0-flash" } else { model };
                 let url = format!(
                     "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
                     m, clean_key
@@ -382,6 +389,7 @@ impl CloudAIClient {
                     contents: vec![GeminiContent {
                         parts: vec![GeminiPart { text: full_prompt }],
                     }],
+                    generation_config: GeminiGenConfig { temperature },
                 };
 
                 let resp = client
@@ -500,6 +508,7 @@ impl CloudAIClient {
             "mistral" => "https://api.mistral.ai/v1/chat/completions".to_string(),
             "together" => "https://api.together.xyz/v1/chat/completions".to_string(),
             "fireworks" => "https://api.fireworks.ai/inference/v1/chat/completions".to_string(),
+            "custom" => "http://localhost:1234/v1/chat/completions".to_string(),
             _ => "https://api.openai.com/v1/chat/completions".to_string(),
         }
     }
@@ -508,6 +517,8 @@ impl CloudAIClient {
         match provider.to_lowercase().as_str() {
             "openai" => "gpt-4o-mini".to_string(),
             "deepseek" => "deepseek-chat".to_string(),
+            "anthropic" => "claude-3-5-haiku-20241022".to_string(),
+            "gemini" => "gemini-2.0-flash".to_string(),
             "groq" => "llama-3.3-70b-versatile".to_string(),
             "openrouter" => "meta-llama/llama-3.3-70b-instruct".to_string(),
             "mistral" => "mistral-small-latest".to_string(),

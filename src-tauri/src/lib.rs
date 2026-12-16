@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 #[derive(Debug, Clone)]
@@ -33,6 +33,8 @@ pub struct AppState {
     pub target_app_name: Arc<Mutex<String>>,
     pub target_app_title: Arc<Mutex<String>>,
     pub recording_start: Arc<Mutex<Option<Instant>>>,
+    pub is_starting: Arc<AtomicBool>,
+    pub hotkey_held: Arc<AtomicBool>,
     pub is_processing: Arc<AtomicBool>,
     pub last_dictation_meta: Arc<Mutex<Option<LastDictationMeta>>>,
 }
@@ -45,9 +47,14 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let menu = Menu::with_items(app, &[&dictation_i, &dashboard_i, &settings_i, &quit_i])?;
 
-    let _tray = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        .tooltip("AMIYO FLOW — Voice Dictation")
+        .show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    let _tray = builder
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle_dictation" => {
                 let state = app.state::<AppState>();
@@ -71,12 +78,14 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
+                let _ = app.emit("amiyo-navigate", "dashboard");
             }
             "settings" => {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
+                let _ = app.emit("amiyo-navigate", "settings");
             }
             "quit" => {
                 app.exit(0);
@@ -142,6 +151,8 @@ pub fn run() {
                 target_app_name: Arc::new(Mutex::new("Active Application".to_string())),
                 target_app_title: Arc::new(Mutex::new("".to_string())),
                 recording_start: Arc::new(Mutex::new(None)),
+                is_starting: Arc::new(AtomicBool::new(false)),
+                hotkey_held: Arc::new(AtomicBool::new(false)),
                 is_processing: Arc::new(AtomicBool::new(false)),
                 last_dictation_meta: Arc::new(Mutex::new(None)),
             };
@@ -164,7 +175,50 @@ pub fn run() {
                 tauri_plugin_global_shortcut::Builder::new()
                     .with_handler(move |app_handle, _shortcut, event| {
                         use tauri_plugin_global_shortcut::ShortcutState;
+                        let state = app_handle.state::<AppState>();
+                        let hold_to_talk = state
+                            .db
+                            .get_setting("hold_to_talk")
+                            .map(|v| v == "true")
+                            .unwrap_or(false);
+                        let is_rec = state.audio.is_recording();
+
+                        if hold_to_talk {
+                            use std::sync::atomic::Ordering;
+                            match event.state() {
+                                ShortcutState::Pressed => {
+                                    state.hotkey_held.store(true, Ordering::SeqCst);
+                                    if !is_rec && !state.is_starting.swap(true, Ordering::SeqCst) {
+                                        let h = app_handle.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let res = commands::start_recording(h.clone(), h.state::<AppState>()).await;
+                                            let s = h.state::<AppState>();
+                                            s.is_starting.store(false, Ordering::SeqCst);
+                                            if res.is_ok() && !s.hotkey_held.load(Ordering::SeqCst) {
+                                                let _ = commands::stop_recording_and_insert(h.clone(), h.state::<AppState>()).await;
+                                            }
+                                        });
+                                    }
+                                }
+                                ShortcutState::Released => {
+                                    state.hotkey_held.store(false, Ordering::SeqCst);
+                                    if is_rec {
+                                        let h = app_handle.clone();
+                                        tauri::async_runtime::spawn(async move {
+                                            let s = h.state::<AppState>();
+                                            let _ = commands::stop_recording_and_insert(h.clone(), s).await;
+                                        });
+                                    }
+                                }
+                            }
+                            return;
+                        }
+
                         if event.state() == ShortcutState::Pressed {
+                            use std::sync::atomic::Ordering;
+                            if state.is_starting.load(Ordering::SeqCst) || state.is_processing.load(Ordering::SeqCst) {
+                                return;
+                            }
                             let mut last = last_shortcut_clone.lock();
                             if last.elapsed() < std::time::Duration::from_millis(350) {
                                 return;
@@ -172,19 +226,16 @@ pub fn run() {
                             *last = std::time::Instant::now();
                             drop(last);
 
-                            let state = app_handle.state::<AppState>();
-                            let is_rec = state.audio.is_recording();
                             let h = app_handle.clone();
-
                             if is_rec {
                                 tauri::async_runtime::spawn(async move {
                                     let s = h.state::<AppState>();
                                     let _ = commands::stop_recording_and_insert(h.clone(), s).await;
                                 });
-                            } else {
+                            } else if !state.is_starting.swap(true, Ordering::SeqCst) {
                                 tauri::async_runtime::spawn(async move {
-                                    let s = h.state::<AppState>();
-                                    let _ = commands::start_recording(h.clone(), s).await;
+                                    let _ = commands::start_recording(h.clone(), h.state::<AppState>()).await;
+                                    h.state::<AppState>().is_starting.store(false, Ordering::SeqCst);
                                 });
                             }
                         }
@@ -193,12 +244,11 @@ pub fn run() {
             );
 
             if let Ok(shortcut) = shortcut_str.parse::<Shortcut>() {
-                let _ = handle.global_shortcut().register(shortcut);
-            }
-            if shortcut_str != "Control+Space" {
-                if let Ok(ctrl_space) = "Control+Space".parse::<Shortcut>() {
-                    let _ = handle.global_shortcut().register(ctrl_space);
+                if let Err(e) = handle.global_shortcut().register(shortcut) {
+                    eprintln!("Failed to register primary hotkey '{}': {}", shortcut_str, e);
                 }
+            } else if let Ok(fallback) = "Control+Space".parse::<Shortcut>() {
+                let _ = handle.global_shortcut().register(fallback);
             }
 
             if let Some(main_win) = app.get_webview_window("main") {

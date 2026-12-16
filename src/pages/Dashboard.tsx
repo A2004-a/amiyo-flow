@@ -20,6 +20,7 @@ import {
   Check,
   Move,
   XCircle,
+  AlertCircle,
 } from 'lucide-react';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 import { useDictationStore } from '../stores/useDictationStore';
@@ -35,13 +36,15 @@ export const Dashboard: React.FC = () => {
 
   const [selectedApp, setSelectedApp] = useState<'claude' | 'chatgpt' | 'antigravity' | 'meet' | 'docs'>('claude');
   const [testingCountdown, setTestingCountdown] = useState<number | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
 
   const recentHistory = history.slice(0, 4);
 
   useEffect(() => {
-    loadAll();
+    if (!useWorkspaceStore.getState().hasLoaded) {
+      loadAll();
+    }
     return () => {
       if (countdownIntervalRef.current) {
         window.clearInterval(countdownIntervalRef.current);
@@ -78,9 +81,9 @@ export const Dashboard: React.FC = () => {
             'Hello from AMIYO FLOW! Universal voice dictation is active and connected. 🚀',
             true
           );
-          setTestResult('Successfully injected text into active external window!');
+          setTestResult({ ok: true, message: 'Successfully injected text into active external window!' });
         } catch (e: any) {
-          setTestResult(`Injection attempted: ${e?.message || 'Check window focus'}`);
+          setTestResult({ ok: false, message: `Injection failed: ${e?.message || String(e) || 'Check window focus'}` });
         }
       }
     }, 1000);
@@ -98,7 +101,7 @@ export const Dashboard: React.FC = () => {
         'Speak your query or prompt naturally.',
         `Press (${hotkeyDisplay}) again. Text types directly into Claude!`,
       ],
-      tip: 'No browser extension or plugin needed! AMIYO FLOW injects via native Win32 SendInput.',
+      tip: 'No browser extension or plugin needed! AMIYO FLOW injects natively via Win32 SendInput (Windows) and Accessibility Paste (macOS).',
     },
     chatgpt: {
       name: 'ChatGPT (Web & Desktop)',
@@ -323,9 +326,19 @@ export const Dashboard: React.FC = () => {
         </div>
 
         {testResult && (
-          <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-xs flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{testResult}</span>
+          <div
+            className={`p-2.5 rounded-lg text-xs flex items-center gap-2 border ${
+              testResult.ok
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                : 'bg-rose-500/10 border-rose-500/20 text-rose-300'
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            )}
+            <span>{testResult.message}</span>
           </div>
         )}
 

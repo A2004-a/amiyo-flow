@@ -90,7 +90,7 @@ impl OllamaClient {
             endpoint.trim().trim_end_matches('/')
         };
 
-        let client = match Self::build_client(2) {
+        let client = match Self::build_client(1) {
             Ok(c) => c,
             Err(e) => {
                 return OllamaStatus {

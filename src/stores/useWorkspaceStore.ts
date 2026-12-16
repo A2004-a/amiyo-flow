@@ -19,6 +19,7 @@ interface WorkspaceStore {
   searchTerm: string;
   selectedHistoryItem: HistoryItem | null;
   isMeetingRecording: boolean;
+  hasLoaded: boolean;
 
   setActivePage: (page: PageId) => void;
   setSearchTerm: (term: string) => void;
@@ -44,6 +45,8 @@ interface WorkspaceStore {
   loadAnalytics: () => Promise<void>;
 }
 
+let inFlightLoadAll: Promise<void> | null = null;
+
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   activePage: 'dashboard',
   history: [],
@@ -60,20 +63,31 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   searchTerm: '',
   selectedHistoryItem: null,
   isMeetingRecording: false,
+  hasLoaded: false,
 
   setActivePage: (page) => set({ activePage: page }),
   setSearchTerm: (term) => set({ searchTerm: term }),
   setSelectedHistoryItem: (item) => set({ selectedHistoryItem: item }),
   setIsMeetingRecording: (rec) => set({ isMeetingRecording: rec }),
 
-  loadAll: async () => {
-    await Promise.all([
+  loadAll: () => {
+    if (inFlightLoadAll) {
+      return inFlightLoadAll;
+    }
+    inFlightLoadAll = Promise.all([
       get().loadHistory(),
       get().loadDictionary(),
       get().loadSnippets(),
       get().loadMeetings(),
       get().loadAnalytics(),
-    ]);
+    ])
+      .then(() => {
+        set({ hasLoaded: true });
+      })
+      .finally(() => {
+        inFlightLoadAll = null;
+      });
+    return inFlightLoadAll;
   },
 
   loadHistory: async () => {
@@ -100,7 +114,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   addDictionaryWord: async (word, replacement, category) => {
     const item = await api.addDictionaryWord(word, replacement, category);
-    set({ dictionary: [...get().dictionary, item] });
+    const existing = get().dictionary;
+    const idx = existing.findIndex((d) => d.id === item.id || d.word === item.word);
+    if (idx >= 0) {
+      const next = [...existing];
+      next[idx] = item;
+      set({ dictionary: next });
+    } else {
+      set({ dictionary: [...existing, item] });
+    }
   },
 
   deleteDictionaryWord: async (id) => {
@@ -115,7 +137,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
   addSnippet: async (trigger, expansion, description) => {
     const item = await api.addSnippet(trigger, expansion, description);
-    set({ snippets: [...get().snippets, item] });
+    const existing = get().snippets;
+    const idx = existing.findIndex((s) => s.id === item.id || s.trigger === item.trigger);
+    if (idx >= 0) {
+      const next = [...existing];
+      next[idx] = item;
+      set({ snippets: next });
+    } else {
+      set({ snippets: [...existing, item] });
+    }
   },
 
   deleteSnippet: async (id) => {

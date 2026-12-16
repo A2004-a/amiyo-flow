@@ -539,7 +539,7 @@ pub mod win_impl {
             sleep(Duration::from_millis(30));
             simulate_ctrl_v();
             // Restore clipboard in background thread after target application (Chromium/Electron) reads it
-            let delay = restore_delay_ms.max(800);
+            let delay = restore_delay_ms.max(350);
             std::thread::spawn(move || {
                 sleep(Duration::from_millis(delay));
                 if let Some(ref prev) = old_clipboard {
@@ -555,12 +555,159 @@ pub mod win_impl {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub mod mac_impl {
+    use super::ForegroundWindowInfo;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::thread::sleep;
+    use std::time::Duration;
+
+    pub fn get_foreground_window() -> Option<ForegroundWindowInfo> {
+        let script = r#"
+tell application "System Events"
+    set frontProc to first application process whose frontmost is true
+    set procName to name of frontProc
+    set procId to unix id of frontProc
+    set winTitle to ""
+    try
+        set winTitle to name of front window of frontProc
+    end try
+    return (procId as text) & "|||" & procName & "|||" & winTitle
+end tell
+"#;
+        let output = Command::new("osascript").arg("-e").arg(script).output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let parts: Vec<&str> = raw.splitn(3, "|||").collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let pid: isize = parts[0].trim().parse().unwrap_or(0);
+        let process_name = parts[1].trim().to_string();
+        let title = parts.get(2).map(|s| s.trim().to_string()).unwrap_or_default();
+        if pid == 0 && process_name.is_empty() {
+            return None;
+        }
+        Some(ForegroundWindowInfo {
+            hwnd: pid,
+            title: if title.is_empty() { process_name.clone() } else { title },
+            process_name,
+        })
+    }
+
+    pub fn activate_window(pid: isize) -> bool {
+        if pid <= 0 {
+            return false;
+        }
+        let script = format!(
+            "tell application \"System Events\" to set frontmost of (first application process whose unix id is {}) to true",
+            pid
+        );
+        let ok = Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            sleep(Duration::from_millis(45));
+        }
+        ok
+    }
+
+    pub fn get_clipboard_text() -> Option<String> {
+        let output = Command::new("pbpaste").output().ok()?;
+        if output.status.success() {
+            Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_clipboard_text(text: &str) -> bool {
+        let mut child = match Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(text.as_bytes()).is_err() {
+                drop(stdin);
+                let _ = child.wait();
+                return false;
+            }
+        }
+        child.wait().map(|s| s.success()).unwrap_or(false)
+    }
+
+    pub fn insert_text(
+        target_hwnd: isize,
+        text: &str,
+        _use_clipboard: bool,
+        restore_delay_ms: u64,
+    ) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+
+        if target_hwnd > 0 {
+            if let Some(fg) = get_foreground_window() {
+                if fg.hwnd != target_hwnd {
+                    activate_window(target_hwnd);
+                }
+            } else {
+                activate_window(target_hwnd);
+            }
+        }
+
+        let old_clipboard = get_clipboard_text();
+        if !set_clipboard_text(text) {
+            return Err("Failed to set macOS clipboard via pbcopy".to_string());
+        }
+
+        sleep(Duration::from_millis(25));
+
+        let paste_out = Command::new("osascript")
+            .arg("-e")
+            .arg("tell application \"System Events\" to keystroke \"v\" using command down")
+            .output()
+            .map_err(|e| format!("Failed to run osascript paste: {}", e))?;
+
+        if !paste_out.status.success() {
+            let err = String::from_utf8_lossy(&paste_out.stderr).trim().to_string();
+            if let Some(prev) = old_clipboard {
+                let _ = set_clipboard_text(&prev);
+            }
+            return Err(format!(
+                "macOS text insertion failed (enable Accessibility access for AMIYO FLOW in System Settings -> Privacy & Security -> Accessibility): {}",
+                err
+            ));
+        }
+
+        let delay = restore_delay_ms.max(400);
+        std::thread::spawn(move || {
+            sleep(Duration::from_millis(delay));
+            if let Some(ref prev) = old_clipboard {
+                set_clipboard_text(prev);
+            }
+        });
+
+        Ok(())
+    }
+}
+
 pub fn get_foreground_window() -> Option<ForegroundWindowInfo> {
     #[cfg(target_os = "windows")]
     {
         win_impl::get_foreground_window()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        mac_impl::get_foreground_window()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }
@@ -571,8 +718,13 @@ pub fn insert_text(target_hwnd: isize, text: &str, use_clipboard: bool, restore_
     {
         win_impl::insert_text(target_hwnd, text, use_clipboard, restore_delay_ms)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        Err("Text insertion currently implemented natively for Windows".to_string())
+        mac_impl::insert_text(target_hwnd, text, use_clipboard, restore_delay_ms)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (target_hwnd, text, use_clipboard, restore_delay_ms);
+        Err("Text insertion is supported on Windows and macOS".to_string())
     }
 }

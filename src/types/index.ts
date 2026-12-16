@@ -140,6 +140,7 @@ export interface AppSettings {
   remove_self_corrections?: string;
   clean_sentences?: string;
   custom_filler_words?: string;
+  [key: string]: string | undefined;
 }
 
 export interface CloudProviderMeta {
@@ -162,9 +163,13 @@ export interface OllamaStatus {
 
 export interface OllamaModelItem {
   name: string;
-  size: number;
-  digest: string;
+  size_bytes: number;
+  size_human: string;
   modified_at: string;
+  parameter_size?: string;
+  quantization_level?: string;
+  size?: number;
+  digest?: string;
 }
 
 export type AiOperatingMode = 'Local' | 'Cloud' | 'Hybrid';

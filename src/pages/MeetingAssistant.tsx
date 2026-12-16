@@ -89,19 +89,48 @@ export const MeetingAssistant: React.FC = () => {
   const [copiedType, setCopiedType] = useState<string | null>(null);
   const [showMeetGuide, setShowMeetGuide] = useState(true);
   const [isCreatingDemo, setIsCreatingDemo] = useState(false);
+  const [meetingError, setMeetingError] = useState<string | null>(null);
 
   const notesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const isRecordingRef = useRef(false);
 
-  // Auto-mount effect: Load meetings and settings into reactive store immediately
   useEffect(() => {
-    loadMeetings();
-    loadSettings();
+    isRecordingRef.current = isRecording;
+  }, [isRecording]);
+
+  // Auto-mount effect: Load meetings and settings into reactive store if not yet loaded
+  useEffect(() => {
+    if (!useWorkspaceStore.getState().hasLoaded) {
+      loadMeetings();
+      loadSettings();
+    }
+    return () => {
+      if (timerRef.current) {
+        window.clearInterval(timerRef.current);
+      }
+      if (isRecordingRef.current) {
+        api.cancelRecording().catch(() => {});
+        setIsMeetingRecording(false);
+      }
+    };
   }, []);
 
-  // Synchronize initial or updated selected meeting
+  // Synchronize initial or deleted/updated selected meeting
   useEffect(() => {
-    if (!selectedMeeting && meetings.length > 0) {
+    if (meetings.length === 0) {
+      if (selectedMeeting !== null) {
+        setSelectedMeeting(null);
+      }
+      return;
+    }
+    if (!selectedMeeting) {
       setSelectedMeeting(meetings[0]);
+    } else {
+      const fresh = meetings.find((m) => m.id === selectedMeeting.id);
+      if (!fresh) {
+        setSelectedMeeting(meetings[0]);
+      }
     }
   }, [meetings, selectedMeeting]);
 
@@ -124,6 +153,7 @@ export const MeetingAssistant: React.FC = () => {
   };
 
   const startMeeting = async () => {
+    setMeetingError(null);
     const activeTitle =
       meetingTitle.trim() ||
       `Meeting — ${new Date().toLocaleDateString(undefined, {
@@ -136,8 +166,9 @@ export const MeetingAssistant: React.FC = () => {
 
     try {
       await api.startRecording();
-    } catch (e) {
-      console.warn('Native audio recording initialization notice:', e);
+    } catch (e: any) {
+      setMeetingError(e?.message || String(e) || 'Unable to access microphone for meeting capture.');
+      return;
     }
 
     setIsRecording(true);
@@ -145,33 +176,51 @@ export const MeetingAssistant: React.FC = () => {
     setIsMeetingRecording(true);
     setDurationSec(0);
     setLiveNotes('');
+    if (timerRef.current) clearInterval(timerRef.current);
     const id = window.setInterval(() => {
       setDurationSec((prev) => prev + 1);
     }, 1000);
+    timerRef.current = id;
     setIntervalId(id);
   };
 
-  const togglePauseMeeting = () => {
+  const togglePauseMeeting = async () => {
     if (!isRecording) return;
     if (!isPaused) {
+      try {
+        await api.pauseRecording();
+      } catch (e) {
+        console.warn('Pause audio notice:', e);
+      }
       if (intervalId) clearInterval(intervalId);
+      if (timerRef.current) clearInterval(timerRef.current);
+      timerRef.current = null;
       setIntervalId(null);
       setIsPaused(true);
     } else {
+      try {
+        await api.resumeRecording();
+      } catch (e) {
+        console.warn('Resume audio notice:', e);
+      }
       setIsPaused(false);
       const id = window.setInterval(() => {
         setDurationSec((prev) => prev + 1);
       }, 1000);
+      timerRef.current = id;
       setIntervalId(id);
     }
   };
 
   const stopMeeting = async () => {
     if (intervalId) clearInterval(intervalId);
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
     setIntervalId(null);
     setIsRecording(false);
     setIsPaused(false);
     setIsMeetingRecording(false);
+    setMeetingError(null);
 
     const activeTitle =
       meetingTitle.trim() ||
@@ -183,13 +232,19 @@ export const MeetingAssistant: React.FC = () => {
     let recordedTranscript = '';
     try {
       const res = await api.stopRecordingOnly();
-      recordedTranscript = res.cleaned_text || res.raw_text;
-    } catch (e) {
-      console.warn('Audio capture finalize notice:', e);
+      recordedTranscript = (res.cleaned_text || res.raw_text || '').trim();
+    } catch (e: any) {
+      setMeetingError(e?.message || String(e) || 'Meeting transcription failed.');
+      return;
     }
 
-    if (!recordedTranscript || recordedTranscript.trim().length === 0) {
-      recordedTranscript = `Meeting discussion for ${activeTitle}: Team reviewed operational status, aligned on key milestones, verified local performance, and agreed on actionable follow-ups.`;
+    if (!recordedTranscript) {
+      if (liveNotes.trim().length > 0) {
+        recordedTranscript = liveNotes.trim();
+      } else {
+        setMeetingError('No speech audio or live notes were captured during this session.');
+        return;
+      }
     }
 
     try {
@@ -209,8 +264,9 @@ export const MeetingAssistant: React.FC = () => {
       setSelectedMeeting(newMeeting);
       setMeetingTitle('');
       setLiveNotes('');
-    } catch (e) {
+    } catch (e: any) {
       console.error('Meeting processing failed', e);
+      setMeetingError(e?.message || String(e) || 'Failed to synthesize meeting summary.');
     }
   };
 
@@ -284,6 +340,7 @@ Optimized VAD ambient floor tracking and speech hangover window to ensure seamle
 
   const handleCreateDemoMeeting = async (index: number) => {
     setIsCreatingDemo(true);
+    setMeetingError(null);
     try {
       const demo = DEMO_TEMPLATES[index] || DEMO_TEMPLATES[0];
       const created = await api.processMeetingRecording(
@@ -297,8 +354,9 @@ Optimized VAD ambient floor tracking and speech hangover window to ensure seamle
       await updateMeeting(created);
       await loadMeetings();
       setSelectedMeeting(created);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to create demo meeting', e);
+      setMeetingError(e?.message || String(e) || 'Failed to load demo meeting.');
     } finally {
       setIsCreatingDemo(false);
     }
@@ -485,12 +543,28 @@ ${meeting.transcript}
     URL.revokeObjectURL(url);
   };
 
+  const escapeHtml = (unsafe: string) =>
+    unsafe
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+
   const exportPrintableHtml = (meeting: MeetingItem) => {
+    const safeTitle = escapeHtml(meeting.title);
+    const safeSummary = escapeHtml(meeting.summary).replace(/\n/g, '<br/>');
+    const safeDecisions = meeting.decisions.map((d) => `<li>${escapeHtml(d)}</li>`).join('');
+    const safeActions = meeting.action_items
+      .map((a) => `<li>[${isActionItemDone(a) ? 'DONE' : 'TODO'}] ${escapeHtml(cleanActionItemText(a))}</li>`)
+      .join('');
+    const safeTranscript = escapeHtml(meeting.transcript);
+
     const htmlContent = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
-  <title>${meeting.title}</title>
+  <title>${safeTitle}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.6; color: #1e293b; max-width: 800px; margin: 40px auto; padding: 0 20px; }
     h1 { color: #0f172a; border-bottom: 2px solid #06b6d4; padding-bottom: 8px; margin-bottom: 6px; }
@@ -505,28 +579,28 @@ ${meeting.transcript}
   </style>
 </head>
 <body>
-  <h1>${meeting.title}</h1>
+  <h1>${safeTitle}</h1>
   <div class="meta">
-    <span><strong>Date:</strong> ${new Date(meeting.timestamp).toLocaleString()}</span>
+    <span><strong>Date:</strong> ${escapeHtml(new Date(meeting.timestamp).toLocaleString())}</span>
     <span><strong>Duration:</strong> ${Math.floor(meeting.duration_sec / 60)} minutes</span>
     <span><strong>Words:</strong> ${meeting.transcript.split(/\s+/).filter(Boolean).length}</span>
   </div>
 
   <h2>Executive Summary</h2>
-  <div class="box">${meeting.summary.replace(/\n/g, '<br/>')}</div>
+  <div class="box">${safeSummary}</div>
 
   <h2>Key Decisions</h2>
   <div class="box">
-    <ul>${meeting.decisions.map((d) => `<li>${d}</li>`).join('')}</ul>
+    <ul>${safeDecisions}</ul>
   </div>
 
   <h2>Action Items</h2>
   <div class="box">
-    <ul>${meeting.action_items.map((a) => `<li>[${isActionItemDone(a) ? 'DONE' : 'TODO'}] ${cleanActionItemText(a)}</li>`).join('')}</ul>
+    <ul>${safeActions}</ul>
   </div>
 
   <h2>Transcript</h2>
-  <div class="transcript">${meeting.transcript}</div>
+  <div class="transcript">${safeTranscript}</div>
 </body>
 </html>`;
 
@@ -536,7 +610,14 @@ ${meeting.transcript}
     if (win) {
       setTimeout(() => {
         win.print();
+        URL.revokeObjectURL(url);
       }, 500);
+    } else {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${meeting.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-notes.html`;
+      a.click();
+      URL.revokeObjectURL(url);
     }
   };
 
@@ -551,7 +632,7 @@ ${meeting.transcript}
     URL.revokeObjectURL(url);
   };
 
-  const copyNotesToClipboard = (type: 'summary' | 'slack' | 'actions' | 'transcript') => {
+  const copyNotesToClipboard = async (type: 'summary' | 'slack' | 'actions' | 'transcript') => {
     if (!selectedMeeting) return;
     let text = '';
     if (type === 'summary') {
@@ -566,9 +647,13 @@ ${meeting.transcript}
       text = selectedMeeting.transcript;
     }
 
-    navigator.clipboard.writeText(text);
-    setCopiedType(type);
-    setTimeout(() => setCopiedType(null), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedType(type);
+      setTimeout(() => setCopiedType(null), 2000);
+    } catch (e) {
+      console.error('Failed to copy meeting notes', e);
+    }
   };
 
   // Highlighting verbatim transcript matches
@@ -678,6 +763,18 @@ ${meeting.transcript}
 
       {/* Meeting Recorder Console */}
       <div className="p-5 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900 to-slate-950 border border-slate-800 shadow-xl space-y-3">
+        {meetingError && (
+          <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+            <span>{meetingError}</span>
+            <button
+              type="button"
+              onClick={() => setMeetingError(null)}
+              className="text-rose-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {/* Quick Title Suggestion Chips */}
         {!isRecording && (
           <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none text-[11px]">

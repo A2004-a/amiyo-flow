@@ -47,6 +47,63 @@ fn process_vad_samples(
     }
 }
 
+const MAX_RECORDING_SAMPLES: usize = 48000 * 60 * 60; // 1 hour cap at 48kHz
+
+#[inline]
+fn handle_mono_chunk(
+    mono_samples: &[f32],
+    is_recording_flag: &AtomicBool,
+    is_paused_flag: &AtomicBool,
+    buffer: &Mutex<Vec<f32>>,
+    vad: &mut Option<vad::VoiceActivityDetector>,
+    sample_accum: &mut Vec<i16>,
+    frame_samples: usize,
+    has_emitted_auto_stop: &mut bool,
+    last_emit_instant: &mut std::time::Instant,
+    emit_handle: &AppHandle,
+) {
+    if !is_recording_flag.load(Ordering::SeqCst) || is_paused_flag.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let mut sum_sq = 0.0f32;
+    for &sample in mono_samples {
+        sum_sq += sample * sample;
+    }
+
+    let rms = if !mono_samples.is_empty() {
+        (sum_sq / mono_samples.len() as f32).sqrt()
+    } else {
+        0.0
+    };
+    let level = (rms * 5.0).min(1.0);
+
+    if last_emit_instant.elapsed().as_millis() >= 33 {
+        let _ = emit_handle.emit("amiyo-audio-level", level);
+        *last_emit_instant = std::time::Instant::now();
+    }
+
+    {
+        let mut buf = buffer.lock();
+        let remaining = MAX_RECORDING_SAMPLES.saturating_sub(buf.len());
+        if remaining > 0 {
+            let take = mono_samples.len().min(remaining);
+            buf.extend_from_slice(&mono_samples[..take]);
+        }
+    }
+
+    if let Some(ref mut v) = vad {
+        process_vad_samples(
+            mono_samples,
+            v,
+            sample_accum,
+            frame_samples,
+            has_emitted_auto_stop,
+            emit_handle,
+        );
+    }
+}
+
 pub struct AudioEngine {
     samples_buffer: Arc<Mutex<Vec<f32>>>,
     is_recording: Arc<AtomicBool>,
@@ -54,6 +111,7 @@ pub struct AudioEngine {
     selected_device_name: Arc<Mutex<Option<String>>>,
     sample_rate: Arc<Mutex<u32>>,
     stop_signal_tx: Arc<Mutex<Option<Sender<()>>>>,
+    capture_thread: Arc<Mutex<Option<thread::JoinHandle<()>>>>,
 }
 
 // Explicitly implement Send and Sync since all internal fields are Send + Sync
@@ -69,6 +127,7 @@ impl AudioEngine {
             selected_device_name: Arc::new(Mutex::new(None)),
             sample_rate: Arc::new(Mutex::new(44100)),
             stop_signal_tx: Arc::new(Mutex::new(None)),
+            capture_thread: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -119,6 +178,9 @@ impl AudioEngine {
         if let Some(tx) = self.stop_signal_tx.lock().take() {
             let _ = tx.send(());
         }
+        if let Some(handle) = self.capture_thread.lock().take() {
+            let _ = handle.join();
+        }
         self.samples_buffer.lock().clear();
     }
 
@@ -133,6 +195,11 @@ impl AudioEngine {
     ) -> Result<(), String> {
         if self.is_recording() {
             self.cancel();
+        } else if let Some(handle) = self.capture_thread.lock().take() {
+            if let Some(tx) = self.stop_signal_tx.lock().take() {
+                let _ = tx.send(());
+            }
+            let _ = handle.join();
         }
 
         let host = cpal::default_host();
@@ -188,55 +255,42 @@ impl AudioEngine {
         let buffer_clone = Arc::clone(&self.samples_buffer);
         let is_recording_flag = Arc::clone(&self.is_recording);
         let is_paused_flag = Arc::clone(&self.is_paused);
-        let channels = config.channels as usize;
+        let channels = (config.channels as usize).max(1);
         let frame_samples = ((config.sample_rate.0 as usize * 30) / 1000).max(1);
 
         // Dedicated audio capture thread that owns cpal::Stream
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let err_fn = |err| {
                 eprintln!("Audio input stream error: {}", err);
             };
 
             let emit_handle = app_handle.clone();
             let mut last_emit_instant = std::time::Instant::now();
-
-            let (mut vad_f32, mut accum_f32, mut stop_f32) = (vad_config.clone().map(vad::VoiceActivityDetector::new), Vec::with_capacity(1600), false);
-            let (mut vad_i16, mut accum_i16, mut stop_i16) = (vad_config.clone().map(vad::VoiceActivityDetector::new), Vec::with_capacity(1600), false);
-            let (mut vad_i32, mut accum_i32, mut stop_i32) = (vad_config.clone().map(vad::VoiceActivityDetector::new), Vec::with_capacity(1600), false);
-            let (mut vad_u16, mut accum_u16, mut stop_u16) = (vad_config.map(vad::VoiceActivityDetector::new), Vec::with_capacity(1600), false);
+            let mut vad = vad_config.map(vad::VoiceActivityDetector::new);
+            let mut sample_accum = Vec::with_capacity(1600);
+            let mut has_emitted_auto_stop = false;
 
             let stream_result = match sample_format {
                 SampleFormat::F32 => device.build_input_stream(
                     &config,
                     move |data: &[f32], _: &_| {
-                        if !is_recording_flag.load(Ordering::SeqCst) || is_paused_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-
-                        let mut sum_sq = 0.0f32;
-                        let mut count = 0;
                         let mut mono_samples = Vec::with_capacity(data.len() / channels);
-
                         for chunk in data.chunks(channels) {
                             let sample: f32 = chunk.iter().sum::<f32>() / (channels as f32);
                             mono_samples.push(sample);
-                            sum_sq += sample * sample;
-                            count += 1;
                         }
-
-                        let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
-                        let level = (rms * 5.0).min(1.0);
-
-                        if last_emit_instant.elapsed().as_millis() >= 33 {
-                            let _ = emit_handle.emit("amiyo-audio-level", level);
-                            last_emit_instant = std::time::Instant::now();
-                        }
-
-                        buffer_clone.lock().extend_from_slice(&mono_samples);
-
-                        if let Some(ref mut vad) = vad_f32 {
-                            process_vad_samples(&mono_samples, vad, &mut accum_f32, frame_samples, &mut stop_f32, &emit_handle);
-                        }
+                        handle_mono_chunk(
+                            &mono_samples,
+                            &is_recording_flag,
+                            &is_paused_flag,
+                            &buffer_clone,
+                            &mut vad,
+                            &mut sample_accum,
+                            frame_samples,
+                            &mut has_emitted_auto_stop,
+                            &mut last_emit_instant,
+                            &emit_handle,
+                        );
                     },
                     err_fn,
                     None,
@@ -244,35 +298,23 @@ impl AudioEngine {
                 SampleFormat::I16 => device.build_input_stream(
                     &config,
                     move |data: &[i16], _: &_| {
-                        if !is_recording_flag.load(Ordering::SeqCst) || is_paused_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-
-                        let mut sum_sq = 0.0f32;
-                        let mut count = 0;
                         let mut mono_samples = Vec::with_capacity(data.len() / channels);
-
                         for chunk in data.chunks(channels) {
                             let sample_i16: i32 = chunk.iter().map(|&s| s as i32).sum::<i32>() / (channels as i32);
-                            let sample = (sample_i16 as f32) / 32768.0;
-                            mono_samples.push(sample);
-                            sum_sq += sample * sample;
-                            count += 1;
+                            mono_samples.push((sample_i16 as f32) / 32768.0);
                         }
-
-                        let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
-                        let level = (rms * 5.0).min(1.0);
-
-                        if last_emit_instant.elapsed().as_millis() >= 33 {
-                            let _ = emit_handle.emit("amiyo-audio-level", level);
-                            last_emit_instant = std::time::Instant::now();
-                        }
-
-                        buffer_clone.lock().extend_from_slice(&mono_samples);
-
-                        if let Some(ref mut vad) = vad_i16 {
-                            process_vad_samples(&mono_samples, vad, &mut accum_i16, frame_samples, &mut stop_i16, &emit_handle);
-                        }
+                        handle_mono_chunk(
+                            &mono_samples,
+                            &is_recording_flag,
+                            &is_paused_flag,
+                            &buffer_clone,
+                            &mut vad,
+                            &mut sample_accum,
+                            frame_samples,
+                            &mut has_emitted_auto_stop,
+                            &mut last_emit_instant,
+                            &emit_handle,
+                        );
                     },
                     err_fn,
                     None,
@@ -280,35 +322,23 @@ impl AudioEngine {
                 SampleFormat::I32 => device.build_input_stream(
                     &config,
                     move |data: &[i32], _: &_| {
-                        if !is_recording_flag.load(Ordering::SeqCst) || is_paused_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-
-                        let mut sum_sq = 0.0f32;
-                        let mut count = 0;
                         let mut mono_samples = Vec::with_capacity(data.len() / channels);
-
                         for chunk in data.chunks(channels) {
                             let sample_i64: i64 = chunk.iter().map(|&s| s as i64).sum::<i64>() / (channels as i64);
-                            let sample = (sample_i64 as f32) / 2147483648.0;
-                            mono_samples.push(sample);
-                            sum_sq += sample * sample;
-                            count += 1;
+                            mono_samples.push((sample_i64 as f32) / 2147483648.0);
                         }
-
-                        let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
-                        let level = (rms * 5.0).min(1.0);
-
-                        if last_emit_instant.elapsed().as_millis() >= 33 {
-                            let _ = emit_handle.emit("amiyo-audio-level", level);
-                            last_emit_instant = std::time::Instant::now();
-                        }
-
-                        buffer_clone.lock().extend_from_slice(&mono_samples);
-
-                        if let Some(ref mut vad) = vad_i32 {
-                            process_vad_samples(&mono_samples, vad, &mut accum_i32, frame_samples, &mut stop_i32, &emit_handle);
-                        }
+                        handle_mono_chunk(
+                            &mono_samples,
+                            &is_recording_flag,
+                            &is_paused_flag,
+                            &buffer_clone,
+                            &mut vad,
+                            &mut sample_accum,
+                            frame_samples,
+                            &mut has_emitted_auto_stop,
+                            &mut last_emit_instant,
+                            &emit_handle,
+                        );
                     },
                     err_fn,
                     None,
@@ -316,35 +346,23 @@ impl AudioEngine {
                 SampleFormat::U16 => device.build_input_stream(
                     &config,
                     move |data: &[u16], _: &_| {
-                        if !is_recording_flag.load(Ordering::SeqCst) || is_paused_flag.load(Ordering::SeqCst) {
-                            return;
-                        }
-
-                        let mut sum_sq = 0.0f32;
-                        let mut count = 0;
                         let mut mono_samples = Vec::with_capacity(data.len() / channels);
-
                         for chunk in data.chunks(channels) {
                             let sample_i32: i32 = chunk.iter().map(|&s| s as i32 - 32768).sum::<i32>() / (channels as i32);
-                            let sample = (sample_i32 as f32) / 32768.0;
-                            mono_samples.push(sample);
-                            sum_sq += sample * sample;
-                            count += 1;
+                            mono_samples.push((sample_i32 as f32) / 32768.0);
                         }
-
-                        let rms = if count > 0 { (sum_sq / count as f32).sqrt() } else { 0.0 };
-                        let level = (rms * 5.0).min(1.0);
-
-                        if last_emit_instant.elapsed().as_millis() >= 33 {
-                            let _ = emit_handle.emit("amiyo-audio-level", level);
-                            last_emit_instant = std::time::Instant::now();
-                        }
-
-                        buffer_clone.lock().extend_from_slice(&mono_samples);
-
-                        if let Some(ref mut vad) = vad_u16 {
-                            process_vad_samples(&mono_samples, vad, &mut accum_u16, frame_samples, &mut stop_u16, &emit_handle);
-                        }
+                        handle_mono_chunk(
+                            &mono_samples,
+                            &is_recording_flag,
+                            &is_paused_flag,
+                            &buffer_clone,
+                            &mut vad,
+                            &mut sample_accum,
+                            frame_samples,
+                            &mut has_emitted_auto_stop,
+                            &mut last_emit_instant,
+                            &emit_handle,
+                        );
                     },
                     err_fn,
                     None,
@@ -373,14 +391,20 @@ impl AudioEngine {
             }
         });
 
+        *self.capture_thread.lock() = Some(handle);
+
         match init_rx.recv_timeout(std::time::Duration::from_millis(1500)) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => {
                 self.is_recording.store(false, Ordering::SeqCst);
+                let _ = self.capture_thread.lock().take().map(|h| h.join());
                 Err(e)
             }
             Err(_) => {
                 self.is_recording.store(false, Ordering::SeqCst);
+                if let Some(tx) = self.stop_signal_tx.lock().take() {
+                    let _ = tx.send(());
+                }
                 Err("Audio device initialization timed out".to_string())
             }
         }
@@ -394,12 +418,15 @@ impl AudioEngine {
         self.is_recording.store(false, Ordering::SeqCst);
         self.is_paused.store(false, Ordering::SeqCst);
 
-        // Send signal to audio thread to drop stream
+        // Send signal to audio thread to drop stream and wait for clean thread exit
         if let Some(tx) = self.stop_signal_tx.lock().take() {
             let _ = tx.send(());
         }
+        if let Some(handle) = self.capture_thread.lock().take() {
+            let _ = handle.join();
+        }
 
-        let raw_samples = {
+        let mut raw_samples = {
             let mut buf = self.samples_buffer.lock();
             let data = buf.clone();
             buf.clear();
@@ -412,6 +439,9 @@ impl AudioEngine {
 
         let input_rate = *self.sample_rate.lock();
         let target_rate = 16000;
+        if input_rate > target_rate {
+            apply_biquad_lowpass(&mut raw_samples, input_rate, 7500.0);
+        }
         let mut resampled = resample_linear(&raw_samples, input_rate, target_rate);
 
         // Acoustic background noise reduction & speech enhancement
@@ -528,50 +558,19 @@ pub fn suppress_background_noise_and_filter(samples: &mut [f32], sample_rate: u3
     }
 
     // 2. 2nd-order Butterworth Low-Pass Filter (7200 Hz for 16kHz)
-    let fc_lp = 7200.0f32.min(fs * 0.45);
-    let w0_lp = 2.0f32 * std::f32::consts::PI * fc_lp / fs;
-    let alpha_lp = w0_lp.sin() / (2.0f32 * 0.7071f32);
-    let cos_lp = w0_lp.cos();
-
-    let lp_b0 = (1.0f32 - cos_lp) / 2.0f32;
-    let lp_b1 = 1.0f32 - cos_lp;
-    let lp_b2 = (1.0f32 - cos_lp) / 2.0f32;
-    let lp_a0 = 1.0f32 + alpha_lp;
-    let lp_a1 = -2.0f32 * cos_lp;
-    let lp_a2 = 1.0f32 - alpha_lp;
-
-    let b0_lp = lp_b0 / lp_a0;
-    let b1_lp = lp_b1 / lp_a0;
-    let b2_lp = lp_b2 / lp_a0;
-    let a1_lp = lp_a1 / lp_a0;
-    let a2_lp = lp_a2 / lp_a0;
-
-    let mut x1_lp = 0.0f32;
-    let mut x2_lp = 0.0f32;
-    let mut y1_lp = 0.0f32;
-    let mut y2_lp = 0.0f32;
-
-    for s in samples.iter_mut() {
-        let x0 = *s;
-        let y0 = b0_lp * x0 + b1_lp * x1_lp + b2_lp * x2_lp - a1_lp * y1_lp - a2_lp * y2_lp;
-        x2_lp = x1_lp;
-        x1_lp = x0;
-        y2_lp = y1_lp;
-        y1_lp = y0;
-        *s = y0;
-    }
+    apply_biquad_lowpass(samples, sample_rate, 7200.0);
 
     // 3. Speech Consonant Clarity Pre-Emphasis
     // Enhances high-frequency consonant acoustics (/t/, /p/, /ch/, /s/) without altering vocal tone
     let pre_coeff = 0.35f32;
-    let mut prev_val = samples[0];
+    let mut prev_val = 0.0f32;
     for s in samples.iter_mut() {
         let current = *s;
         *s = current - pre_coeff * prev_val;
         prev_val = current;
     }
 
-    // 4. Adaptive Spectral Stationary Noise Subtraction & Multi-Band Expander
+    // 4. Adaptive Spectral Stationary Noise Subtraction & Smoothed Multi-Band Expander
     let frame_size = (sample_rate as usize * 20) / 1000; // 20ms frames (320 samples at 16kHz)
     if frame_size > 0 && samples.len() >= frame_size * 2 {
         let mut frame_energies = Vec::new();
@@ -589,25 +588,30 @@ pub fn suppress_background_noise_and_filter(samples: &mut [f32], sample_rate: u3
             let noise_floor = sorted_energies[p15_idx].max(0.000008f32);
             let speech_threshold = (noise_floor * 3.2f32).max(0.0004f32);
 
+            let mut current_gain = 1.0f32;
             for (i, chunk) in samples.chunks_mut(frame_size).enumerate() {
                 let energy = frame_energies[i];
-                if energy < speech_threshold {
+                let target_gain = if energy < speech_threshold {
                     // Deep non-linear attenuation down to -26dB (0.05) during pauses and room silence
                     let ratio = (energy / speech_threshold).clamp(0.0, 1.0);
-                    let gain = 0.05f32 + 0.95f32 * (ratio * ratio * ratio);
-                    for sample in chunk.iter_mut() {
-                        *sample *= gain;
-                    }
+                    0.05f32 + 0.95f32 * (ratio * ratio * ratio)
                 } else {
                     // Soft Wiener spectral subtraction during active speech
                     let snr = energy / noise_floor;
                     if snr < 15.0f32 {
-                        let sub_gain = (1.0f32 - 0.75f32 * (noise_floor / energy)).clamp(0.40f32, 1.0f32);
-                        for sample in chunk.iter_mut() {
-                            *sample *= sub_gain;
-                        }
+                        (1.0f32 - 0.75f32 * (noise_floor / energy)).clamp(0.40f32, 1.0f32)
+                    } else {
+                        1.0f32
                     }
+                };
+
+                let len_f = chunk.len() as f32;
+                for (j, sample) in chunk.iter_mut().enumerate() {
+                    let t = (j + 1) as f32 / len_f;
+                    let interp_gain = current_gain + (target_gain - current_gain) * t;
+                    *sample *= interp_gain;
                 }
+                current_gain = target_gain;
             }
         }
     }
@@ -626,6 +630,39 @@ pub fn suppress_background_noise_and_filter(samples: &mut [f32], sample_rate: u3
         for s in samples.iter_mut() {
             *s *= scale;
         }
+    }
+}
+
+pub fn apply_biquad_lowpass(samples: &mut [f32], sample_rate: u32, cutoff_hz: f32) {
+    if samples.is_empty() || sample_rate == 0 {
+        return;
+    }
+    let fs = sample_rate as f32;
+    let fc_lp = cutoff_hz.min(fs * 0.45);
+    let w0_lp = 2.0f32 * std::f32::consts::PI * fc_lp / fs;
+    let alpha_lp = w0_lp.sin() / (2.0f32 * 0.7071f32);
+    let cos_lp = w0_lp.cos();
+
+    let lp_a0 = 1.0f32 + alpha_lp;
+    let b0_lp = ((1.0f32 - cos_lp) / 2.0f32) / lp_a0;
+    let b1_lp = (1.0f32 - cos_lp) / lp_a0;
+    let b2_lp = b0_lp;
+    let a1_lp = (-2.0f32 * cos_lp) / lp_a0;
+    let a2_lp = (1.0f32 - alpha_lp) / lp_a0;
+
+    let mut x1_lp = 0.0f32;
+    let mut x2_lp = 0.0f32;
+    let mut y1_lp = 0.0f32;
+    let mut y2_lp = 0.0f32;
+
+    for s in samples.iter_mut() {
+        let x0 = *s;
+        let y0 = b0_lp * x0 + b1_lp * x1_lp + b2_lp * x2_lp - a1_lp * y1_lp - a2_lp * y2_lp;
+        x2_lp = x1_lp;
+        x1_lp = x0;
+        y2_lp = y1_lp;
+        y1_lp = y0;
+        *s = y0;
     }
 }
 

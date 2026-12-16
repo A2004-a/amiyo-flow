@@ -40,6 +40,7 @@ export const AiRouter: React.FC = () => {
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaModels, setOllamaModels] = useState<OllamaModelItem[]>([]);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderMeta[]>([]);
+  const [providerModels, setProviderModels] = useState<Record<string, string>>({});
   const [checkingOllama, setCheckingOllama] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
 
@@ -49,12 +50,19 @@ export const AiRouter: React.FC = () => {
 
   const loadAll = async () => {
     try {
-      const [routerCfg, providers] = await Promise.all([
+      const [routerCfg, providers, savedSettings] = await Promise.all([
         api.getAiRouterConfig(),
         api.listCloudProviders(),
+        api.getSettings(),
       ]);
       setConfig(routerCfg);
       setCloudProviders(providers);
+      const modelMap: Record<string, string> = {};
+      for (const p of providers) {
+        const saved = savedSettings[`cloud_model_${p.id}`];
+        if (saved) modelMap[p.id] = saved;
+      }
+      setProviderModels(modelMap);
       checkOllama(routerCfg.ollama_endpoint);
     } catch (e) {
       console.error('Failed to load router config', e);
@@ -129,6 +137,13 @@ export const AiRouter: React.FC = () => {
       },
     };
 
+    setConfig(updated);
+    await api.saveAiRouterConfig(updated);
+    triggerSaved();
+  };
+
+  const handleDefaultUpdate = async (patch: Partial<AiRouterConfig>) => {
+    const updated = { ...config, ...patch };
     setConfig(updated);
     await api.saveAiRouterConfig(updated);
     triggerSaved();
@@ -279,6 +294,94 @@ export const AiRouter: React.FC = () => {
         </button>
       </div>
 
+      {/* Default Mode Engines (Local & Cloud Mode Targets) */}
+      <div className="p-5 rounded-xl bg-slate-900/50 border border-slate-800 space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Cpu className="w-5 h-5 text-cyan-400" />
+            <h3 className="font-semibold text-slate-200 text-sm">Default Mode Engines</h3>
+          </div>
+          <span className="text-[11px] text-slate-500">Used by Local AI Mode &amp; Cloud AI Mode</span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="text-[11px] text-slate-400 font-medium mb-1 block">Default Local Engine:</label>
+            <select
+              value={config.default_local_model}
+              onChange={(e) => handleDefaultUpdate({ default_local_model: e.target.value })}
+              className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+            >
+              <option value="heuristic-rule-engine">Zero-RAM Heuristic Engine</option>
+              {ollamaModels.map((m) => (
+                <option key={m.name} value={m.name}>
+                  Ollama: {m.name}
+                </option>
+              ))}
+              {config.default_local_model !== 'heuristic-rule-engine' &&
+                !ollamaModels.some((m) => m.name === config.default_local_model) && (
+                  <option value={config.default_local_model}>Ollama: {config.default_local_model}</option>
+                )}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] text-slate-400 font-medium mb-1 block">Default Cloud Provider:</label>
+            <select
+              value={config.default_cloud_provider}
+              onChange={(e) => {
+                const providerId = e.target.value;
+                const matched = cloudProviders.find((cp) => cp.id === providerId);
+                handleDefaultUpdate({
+                  default_cloud_provider: providerId,
+                  default_cloud_model: providerModels[providerId] || matched?.default_model || config.default_cloud_model,
+                });
+              }}
+              className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+            >
+              {cloudProviders.map((cp) => (
+                <option key={cp.id} value={cp.id}>
+                  {cp.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] text-slate-400 font-medium mb-1 block">Default Cloud Model:</label>
+            {(() => {
+              const matched = cloudProviders.find((cp) => cp.id === config.default_cloud_provider);
+              if (matched && matched.supported_models.length > 0) {
+                return (
+                  <select
+                    value={config.default_cloud_model}
+                    onChange={(e) => handleDefaultUpdate({ default_cloud_model: e.target.value })}
+                    className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                  >
+                    {matched.supported_models.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                    {!matched.supported_models.includes(config.default_cloud_model) && (
+                      <option value={config.default_cloud_model}>{config.default_cloud_model}</option>
+                    )}
+                  </select>
+                );
+              }
+              return (
+                <input
+                  type="text"
+                  value={config.default_cloud_model}
+                  onChange={(e) => handleDefaultUpdate({ default_cloud_model: e.target.value })}
+                  className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono"
+                />
+              );
+            })()}
+          </div>
+        </div>
+      </div>
+
       {/* Ollama Local Integration Card */}
       <div className="p-5 rounded-xl bg-slate-900/50 border border-slate-800 space-y-4">
         <div className="flex items-center justify-between">
@@ -313,7 +416,11 @@ export const AiRouter: React.FC = () => {
               type="text"
               value={config.ollama_endpoint}
               onChange={(e) => setConfig((prev) => ({ ...prev, ollama_endpoint: e.target.value }))}
-              onBlur={() => api.saveAiRouterConfig(config)}
+              onBlur={async () => {
+                await api.saveAiRouterConfig(config);
+                await checkOllama(config.ollama_endpoint);
+                triggerSaved();
+              }}
               className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 focus:outline-none focus:border-cyan-500"
             />
           </div>
@@ -433,6 +540,9 @@ export const AiRouter: React.FC = () => {
                               {m.name}
                             </option>
                           ))}
+                          {!ollamaModels.some((m) => m.name === rule.model) && rule.model && (
+                            <option value={rule.model}>{rule.model}</option>
+                          )}
                         </select>
                       );
                     }

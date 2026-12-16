@@ -360,6 +360,7 @@ pub async fn clean_transcript_routed_full(
             .await
             {
                 Ok(cleaned) => {
+                    let cleaned = providers::strip_reasoning_tags(&cleaned);
                     auditor.record_event(
                         &format!("Ollama ({})", route.model),
                         true,
@@ -406,15 +407,19 @@ pub async fn clean_transcript_routed_full(
     let api_key = match CredentialManager::get_key(&route.provider_id)? {
         Some(k) if !k.trim().is_empty() => k,
         _ => {
-            auditor.record_event(
-                &format!("Cloud ({})", route.provider_id),
-                false,
-                &format!("Text Transformation ({})", target_style),
-                "Failed (Missing Credential)",
-                start.elapsed().as_millis() as u64,
-                0,
-            );
-            return Ok(styled_baseline);
+            if route.provider_id.eq_ignore_ascii_case("custom") {
+                "none".to_string()
+            } else {
+                auditor.record_event(
+                    &format!("Cloud ({})", route.provider_id),
+                    false,
+                    &format!("Text Transformation ({})", target_style),
+                    "Failed (Missing Credential)",
+                    start.elapsed().as_millis() as u64,
+                    0,
+                );
+                return Ok(styled_baseline);
+            }
         }
     };
 
@@ -494,6 +499,31 @@ fn find_local_llama_cli() -> Option<PathBuf> {
     None
 }
 
+/// Refines text using a local llama.cpp GGUF model if both `llama-cli` and the GGUF file exist on disk.
+pub async fn refine_with_local_gguf(
+    model_id: &str,
+    custom_model_path: Option<&str>,
+    text: &str,
+    style: &str,
+) -> Option<String> {
+    if model_id == "heuristic-rule-engine" || model_id == "none" || text.trim().is_empty() {
+        return None;
+    }
+    let cli_path = find_local_llama_cli()?;
+    let model_file = if let Some(p) = custom_model_path.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(p)
+    } else {
+        get_llm_models_dir().join(format!("{}.gguf", model_id))
+    };
+    if !model_file.exists() {
+        return None;
+    }
+    match run_local_llama_inference(&cli_path, &model_file, text, style).await {
+        Ok(out) if !out.trim().is_empty() => Some(out),
+        _ => None,
+    }
+}
+
 /// Executes local llama.cpp executable with 0% network involvement
 async fn run_local_llama_inference(
     cli_path: &Path,
@@ -501,38 +531,44 @@ async fn run_local_llama_inference(
     text: &str,
     style: &str,
 ) -> Result<String, String> {
+    let cli_path = cli_path.to_path_buf();
+    let model_path = model_path.to_path_buf();
     let prompt = format!(
         "<|im_start|>system\nYou are a professional text formatter. Clean grammar and apply '{}' style. Output ONLY the cleaned text with no explanations.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
         style, text
     );
 
-    let mut cmd = Command::new(cli_path);
-    cmd.arg("-m")
-        .arg(model_path)
-        .arg("-p")
-        .arg(&prompt)
-        .arg("-n")
-        .arg("256")
-        .arg("--temp")
-        .arg("0.1")
-        .arg("--no-display-prompt");
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = Command::new(&cli_path);
+        cmd.arg("-m")
+            .arg(&model_path)
+            .arg("-p")
+            .arg(&prompt)
+            .arg("-n")
+            .arg("256")
+            .arg("--temp")
+            .arg("0.1")
+            .arg("--no-display-prompt");
 
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to execute local llama.cpp: {}", e))?;
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to execute local llama.cpp: {}", e))?;
 
-    if !output.status.success() {
-        return Err("Local LLM inference error".into());
-    }
+        if !output.status.success() {
+            return Err("Local LLM inference error".into());
+        }
 
-    let cleaned = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(cleaned)
+        let raw_out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok(providers::strip_reasoning_tags(&raw_out))
+    })
+    .await
+    .map_err(|e| format!("Local LLM task panicked: {}", e))?
 }
 
 /// Checks if an utterance or sentence is an interrogative question
@@ -1011,6 +1047,54 @@ pub fn heuristic_cleanup_full_with_app(
             (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
             (r"\b(?i)microsoft\s+osu\b", "Microsoft Office"),
             (r"\b(?i)osu\s+system\b", "Office system"),
+            // Operating System names & phonetic Whisper normalizations (before single-token I/OS rewrites)
+            (r"\b(?i)mac\s+os\s+x\b", "macOS"),
+            (r"\b(?i)(?:mac|mack)\s+o\s*\.?\s*s\b", "macOS"),
+            (r"\b(?i)(?:mac|mack)\s+os\b", "macOS"),
+            (r"\b(?i)macos\b", "macOS"),
+            (r"\b(?i)(?:eye|i)\s+o\s+s\b", "iOS"),
+            (r"\b(?i)(?:eye|i)\s+os\b", "iOS"),
+            (r"\b(?i)ios\b", "iOS"),
+            (r"\b(?i)i?\s*pad\s+os\b", "iPadOS"),
+            (r"\b(?i)ipados\b", "iPadOS"),
+            (r"\b(?i)watch\s+os\b", "watchOS"),
+            (r"\b(?i)watchos\b", "watchOS"),
+            (r"\b(?i)tv\s+os\b", "tvOS"),
+            (r"\b(?i)tvos\b", "tvOS"),
+            (r"\b(?i)vision\s+os\b", "visionOS"),
+            (r"\b(?i)visionos\b", "visionOS"),
+            (r"\b(?i)chrome\s+o\s*\.?\s*s\b", "ChromeOS"),
+            (r"\b(?i)chrome\s+os\b", "ChromeOS"),
+            (r"\b(?i)chromeos\b", "ChromeOS"),
+            (r"\b(?i)windows?\s+(?:eleven|11)\b", "Windows 11"),
+            (r"\b(?i)windows?\s+(?:ten|10)\b", "Windows 10"),
+            (r"\b(?i)windows?\s+(?:seven|7)\b", "Windows 7"),
+            (r"\b(?i)(?:microsoft|ms)\s+windows\b", "Microsoft Windows"),
+            (r"\b(?i)ms[\s-]+dos\b", "MS-DOS"),
+            (r"\b(?i)raspberry\s+pi\s+os\b", "Raspberry Pi OS"),
+            (r"\b(?i)(?:you|oo)?\s*b[ua]ntu\b", "Ubuntu"),
+            (r"\b(?i)ubuntu\b", "Ubuntu"),
+            (r"\b(?i)li\s*nux\b", "Linux"),
+            (r"\b(?i)arch\s+linux\b", "Arch Linux"),
+            (r"\b(?i)kali\s+linux\b", "Kali Linux"),
+            (r"\b(?i)linux\s+mint\b", "Linux Mint"),
+            (r"\b(?i)alpine\s+linux\b", "Alpine Linux"),
+            (r"\b(?i)rocky\s+linux\b", "Rocky Linux"),
+            (r"\b(?i)alma\s*linux\b", "AlmaLinux"),
+            (r"\b(?i)red\s*hat\b", "Red Hat"),
+            (r"\b(?i)rhel\b", "RHEL"),
+            (r"\b(?i)cent\s*os\b", "CentOS"),
+            (r"\b(?i)debian\b", "Debian"),
+            (r"\b(?i)fedora\b", "Fedora"),
+            (r"\b(?i)android\b", "Android"),
+            (r"\b(?i)free\s*bsd\b", "FreeBSD"),
+            (r"\b(?i)open\s*bsd\b", "OpenBSD"),
+            (r"\b(?i)net\s*bsd\b", "NetBSD"),
+            (r"\b(?i)nix\s*os\b", "NixOS"),
+            (r"\b(?i)steam\s*os\b", "SteamOS"),
+            (r"\b(?i)pop!?_?\s*os\b", "Pop!_OS"),
+            (r"\b(?i)solaris\b", "Solaris"),
+            (r"\b(?i)wsl\b", "WSL"),
             (r"\b(?i)take\s+claude\b", "Hey Claude"),
             (r"\b(?i)omi\s*hey\s+claude\b", "Hey Claude"),
             (r"\b(?i)omi\s*claude\b", "Claude"),
@@ -1405,10 +1489,10 @@ pub fn polish_sentence_structure(input: &str) -> String {
     let pronoun_reps = POLISH_PRONOUNS.get_or_init(|| {
         let raw = [
             (r"\b(i)\b", "I"),
-            (r"\b(i'm|im)\b", "I'm"),
-            (r"\b(i've|ive)\b", "I've"),
-            (r"\b(i'll)\b", "I'll"),
-            (r"\b(i'd)\b", "I'd"),
+            (r"\b(?i:i'm|im)\b", "I'm"),
+            (r"\b(?i:i've|ive)\b", "I've"),
+            (r"\b(?i:i'll)\b", "I'll"),
+            (r"\b(?i:i'd)\b", "I'd"),
         ];
         raw.into_iter().filter_map(|(p, r)| Regex::new(p).ok().map(|re| (re, r))).collect()
     });
@@ -1544,11 +1628,59 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
             (r"\b(?i)microsoft\s+osu\b", "Microsoft Office"),
             (r"\b(?i)osu\s+system\b", "Office system"),
+            // Operating System names & phonetic Whisper normalizations (before single-token I/OS rewrites)
+            (r"\b(?i)mac\s+os\s+x\b", "macOS"),
+            (r"\b(?i)(?:mac|mack)\s+o\s*\.?\s*s\b", "macOS"),
+            (r"\b(?i)(?:mac|mack)\s+os\b", "macOS"),
+            (r"\b(?i)macos\b", "macOS"),
+            (r"\b(?i)(?:eye|i)\s+o\s+s\b", "iOS"),
+            (r"\b(?i)(?:eye|i)\s+os\b", "iOS"),
+            (r"\b(?i)ios\b", "iOS"),
+            (r"\b(?i)i?\s*pad\s+os\b", "iPadOS"),
+            (r"\b(?i)ipados\b", "iPadOS"),
+            (r"\b(?i)watch\s+os\b", "watchOS"),
+            (r"\b(?i)watchos\b", "watchOS"),
+            (r"\b(?i)tv\s+os\b", "tvOS"),
+            (r"\b(?i)tvos\b", "tvOS"),
+            (r"\b(?i)vision\s+os\b", "visionOS"),
+            (r"\b(?i)visionos\b", "visionOS"),
+            (r"\b(?i)chrome\s+o\s*\.?\s*s\b", "ChromeOS"),
+            (r"\b(?i)chrome\s+os\b", "ChromeOS"),
+            (r"\b(?i)chromeos\b", "ChromeOS"),
+            (r"\b(?i)windows?\s+(?:eleven|11)\b", "Windows 11"),
+            (r"\b(?i)windows?\s+(?:ten|10)\b", "Windows 10"),
+            (r"\b(?i)windows?\s+(?:seven|7)\b", "Windows 7"),
+            (r"\b(?i)(?:microsoft|ms)\s+windows\b", "Microsoft Windows"),
+            (r"\b(?i)ms[\s-]+dos\b", "MS-DOS"),
+            (r"\b(?i)raspberry\s+pi\s+os\b", "Raspberry Pi OS"),
+            (r"\b(?i)(?:you|oo)?\s*b[ua]ntu\b", "Ubuntu"),
+            (r"\b(?i)ubuntu\b", "Ubuntu"),
+            (r"\b(?i)li\s*nux\b", "Linux"),
+            (r"\b(?i)arch\s+linux\b", "Arch Linux"),
+            (r"\b(?i)kali\s+linux\b", "Kali Linux"),
+            (r"\b(?i)linux\s+mint\b", "Linux Mint"),
+            (r"\b(?i)alpine\s+linux\b", "Alpine Linux"),
+            (r"\b(?i)rocky\s+linux\b", "Rocky Linux"),
+            (r"\b(?i)alma\s*linux\b", "AlmaLinux"),
+            (r"\b(?i)red\s*hat\b", "Red Hat"),
+            (r"\b(?i)rhel\b", "RHEL"),
+            (r"\b(?i)cent\s*os\b", "CentOS"),
+            (r"\b(?i)debian\b", "Debian"),
+            (r"\b(?i)fedora\b", "Fedora"),
+            (r"\b(?i)android\b", "Android"),
+            (r"\b(?i)free\s*bsd\b", "FreeBSD"),
+            (r"\b(?i)open\s*bsd\b", "OpenBSD"),
+            (r"\b(?i)net\s*bsd\b", "NetBSD"),
+            (r"\b(?i)nix\s*os\b", "NixOS"),
+            (r"\b(?i)steam\s*os\b", "SteamOS"),
+            (r"\b(?i)pop!?_?\s*os\b", "Pop!_OS"),
+            (r"\b(?i)solaris\b", "Solaris"),
+            (r"\b(?i)wsl\b", "WSL"),
             (r"\b(?i)microsoft\s+office\b", "Microsoft Office"),
             (r"\b(?i)windows\s+11\b", "Windows 11"),
             (r"\b(?i)a\s+operating\s+system\b", "an operating system"),
             // Indefinite article grammar corrections ("a" before vowel sounds)
-            (r"\b(?i)\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ai|ai\s+agents?)\b", "an $1"),
+            (r"\b(?i)\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ios|ipados|ubuntu|android|arch\s+linux|alpine\s+linux|openbsd|ai|ai\s+agents?)\b", "an $1"),
             (r"\b(?i)by\s+windows\s+11\b", "for Windows 11"),
             (r"\b(?i)by\s+windows\b", "for Windows"),
             // Image 2: AI Agents, DeepSeek & ChatGPT Acoustic Homophones
@@ -1654,7 +1786,25 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)tauri\b", "Tauri"),
             (r"\b(?i)rea\b", "REA"),
             (r"\b(?i)windows\b", "Windows"),
+            (r"\b(?i)(?:mac|mack)\s+os(?:\s+x)?\b", "macOS"),
             (r"\b(?i)macos\b", "macOS"),
+            (r"\b(?i)(?:eye|i)\s+os\b", "iOS"),
+            (r"\b(?i)ios\b", "iOS"),
+            (r"\b(?i)i?\s*pad\s+os\b", "iPadOS"),
+            (r"\b(?i)ipados\b", "iPadOS"),
+            (r"\b(?i)watchos\b", "watchOS"),
+            (r"\b(?i)tvos\b", "tvOS"),
+            (r"\b(?i)visionos\b", "visionOS"),
+            (r"\b(?i)chrome\s*os\b", "ChromeOS"),
+            (r"\b(?i)centos\b", "CentOS"),
+            (r"\b(?i)debian\b", "Debian"),
+            (r"\b(?i)fedora\b", "Fedora"),
+            (r"\b(?i)android\b", "Android"),
+            (r"\b(?i)freebsd\b", "FreeBSD"),
+            (r"\b(?i)openbsd\b", "OpenBSD"),
+            (r"\b(?i)netbsd\b", "NetBSD"),
+            (r"\b(?i)nixos\b", "NixOS"),
+            (r"\b(?i)wsl\b", "WSL"),
             (r"\b(?i)pr\b", "PR"),
             (r"\b(?i)prs\b", "PRs"),
             (r"\b(?i)mr\b", "MR"),
@@ -1893,182 +2043,128 @@ pub fn remove_duplicate_words(input: &str) -> String {
     result.join(" ")
 }
 
-/// Deduplicates adjacent repeated 2-word, 3-word, or 4-word phrases
+/// Deduplicates adjacent repeated 2-word to 5-word phrases
 pub fn remove_repeated_phrases(input: &str) -> String {
     let words: Vec<&str> = input.split_whitespace().collect();
     if words.len() < 4 {
         return input.to_string();
     }
 
-    let mut result: Vec<String> = Vec::new();
+    let clean_token = |w: &str| -> String {
+        w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+    };
+
+    let mut result: Vec<String> = Vec::with_capacity(words.len());
     let mut i = 0;
     while i < words.len() {
-        // 0. Check 5-word phrase repeat: i..i+5 == i+5..i+10
-        if i + 9 < words.len() {
-            let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w5 = words[i + 4].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w6 = words[i + 5].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w7 = words[i + 6].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w8 = words[i + 7].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w9 = words[i + 8].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w10 = words[i + 9].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-
-            if !w1.is_empty() && !w2.is_empty() && !w3.is_empty() && !w4.is_empty() && !w5.is_empty()
-                && w1 == w6 && w2 == w7 && w3 == w8 && w4 == w9 && w5 == w10
-            {
-                let mut first_w5 = words[i + 4].to_string();
-                if first_w5.ends_with(',') {
-                    first_w5.pop();
-                }
-                result.push(words[i].to_string());
-                result.push(words[i + 1].to_string());
-                result.push(words[i + 2].to_string());
-                result.push(words[i + 3].to_string());
-                result.push(first_w5);
-                i += 10;
-                while i + 4 < words.len() {
-                    let nw1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw5 = words[i + 4].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    if nw1 == w1 && nw2 == w2 && nw3 == w3 && nw4 == w4 && nw5 == w5 {
-                        i += 5;
-                    } else {
-                        break;
+        let mut matched_len = 0usize;
+        for n in (2..=5).rev() {
+            if i + 2 * n <= words.len() {
+                let first: Vec<String> = words[i..i + n].iter().map(|w| clean_token(w)).collect();
+                let second: Vec<String> = words[i + n..i + 2 * n].iter().map(|w| clean_token(w)).collect();
+                if first.iter().all(|t| !t.is_empty()) && first == second {
+                    for w in &words[i..i + n - 1] {
+                        result.push((*w).to_string());
                     }
+                    let mut last_w = words[i + n - 1].to_string();
+                    if last_w.ends_with(',') {
+                        last_w.pop();
+                    }
+                    result.push(last_w);
+                    i += 2 * n;
+                    while i + n <= words.len() {
+                        let next: Vec<String> = words[i..i + n].iter().map(|w| clean_token(w)).collect();
+                        if next == first {
+                            i += n;
+                        } else {
+                            break;
+                        }
+                    }
+                    matched_len = n;
+                    break;
                 }
-                continue;
             }
         }
-
-        // 1. Check 4-word phrase repeat: i..i+4 == i+4..i+8
-        if i + 7 < words.len() {
-            let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w5 = words[i + 4].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w6 = words[i + 5].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w7 = words[i + 6].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w8 = words[i + 7].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-
-            if !w1.is_empty() && !w2.is_empty() && !w3.is_empty() && !w4.is_empty()
-                && w1 == w5 && w2 == w6 && w3 == w7 && w4 == w8
-            {
-                let mut first_w4 = words[i + 3].to_string();
-                if first_w4.ends_with(',') {
-                    first_w4.pop();
-                }
-                result.push(words[i].to_string());
-                result.push(words[i + 1].to_string());
-                result.push(words[i + 2].to_string());
-                result.push(first_w4);
-                i += 8;
-                while i + 3 < words.len() {
-                    let nw1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let nw4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    if nw1 == w1 && nw2 == w2 && nw3 == w3 && nw4 == w4 {
-                        i += 4;
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
+        if matched_len == 0 {
+            result.push(words[i].to_string());
+            i += 1;
         }
-
-        // 2. Check 3-word phrase repeat: i, i+1, i+2 == i+3, i+4, i+5
-        if i + 5 < words.len() {
-            let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w5 = words[i + 4].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w6 = words[i + 5].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-
-            if !w1.is_empty() && !w2.is_empty() && !w3.is_empty() && w1 == w4 && w2 == w5 && w3 == w6 {
-                let mut first_w3 = words[i + 2].to_string();
-                if first_w3.ends_with(',') {
-                    first_w3.pop();
-                }
-                result.push(words[i].to_string());
-                result.push(words[i + 1].to_string());
-                result.push(first_w3);
-                i += 6;
-                while i + 2 < words.len() {
-                    let next_w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let next_w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let next_w3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    if next_w1 == w1 && next_w2 == w2 && next_w3 == w3 {
-                        i += 3;
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-        }
-
-        // 3. Check 2-word phrase repeat: i, i+1 == i+2, i+3
-        if i + 3 < words.len() {
-            let w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w3 = words[i + 2].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-            let w4 = words[i + 3].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-
-            if !w1.is_empty() && !w2.is_empty() && w1 == w3 && w2 == w4 {
-                let mut first_w2 = words[i + 1].to_string();
-                if first_w2.ends_with(',') {
-                    first_w2.pop();
-                }
-                result.push(words[i].to_string());
-                result.push(first_w2);
-                i += 4;
-                while i + 1 < words.len() {
-                    let next_w1 = words[i].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    let next_w2 = words[i + 1].trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-                    if next_w1 == w1 && next_w2 == w2 {
-                        i += 2;
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-        }
-        result.push(words[i].to_string());
-        i += 1;
     }
 
     result.join(" ")
 }
 
-/// Applies user personal dictionary
+/// Applies user personal dictionary (longest phrases first, symbol-safe token boundaries)
 pub fn apply_dictionary(text: &str, dictionary: &[crate::db::DictionaryItem]) -> String {
+    let mut sorted: Vec<&crate::db::DictionaryItem> = dictionary
+        .iter()
+        .filter(|d| !d.word.trim().is_empty() && !d.replacement.trim().is_empty())
+        .collect();
+    sorted.sort_by(|a, b| b.word.trim().len().cmp(&a.word.trim().len()));
+
     let mut result = text.to_string();
-    for item in dictionary {
-        if !item.word.trim().is_empty() && !item.replacement.trim().is_empty() {
-            let pat = format!(r"(?i)\b{}\b", regex::escape(&item.word));
-            if let Ok(re) = Regex::new(&pat) {
-                result = re.replace_all(&result, item.replacement.as_str()).to_string();
+    for item in sorted {
+        let word = item.word.trim();
+        let replacement = item.replacement.trim();
+        let pat = format!(r"(?i){}", regex::escape(word));
+        if let Ok(re) = Regex::new(&pat) {
+            let mut out = String::with_capacity(result.len());
+            let mut last_end = 0;
+            for m in re.find_iter(&result) {
+                let before_ok = result[..m.start()]
+                    .chars()
+                    .next_back()
+                    .map(|c| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(true);
+                let after_ok = result[m.end()..]
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(true);
+                if before_ok && after_ok {
+                    out.push_str(&result[last_end..m.start()]);
+                    out.push_str(replacement);
+                    last_end = m.end();
+                }
             }
+            out.push_str(&result[last_end..]);
+            result = out;
         }
     }
     result
 }
 
-/// Applies user snippets
+/// Applies user snippets at token boundaries (never corrupting substrings inside other words)
 pub fn apply_snippets(text: &str, snippets: &[crate::db::SnippetItem]) -> String {
     let mut result = text.to_string();
     for item in snippets {
-        if !item.trigger.trim().is_empty() && !item.expansion.trim().is_empty() {
-            result = result.replace(&item.trigger, &item.expansion);
+        let trigger = item.trigger.trim();
+        if trigger.is_empty() || item.expansion.trim().is_empty() {
+            continue;
+        }
+        let pat = regex::escape(trigger);
+        if let Ok(re) = Regex::new(&pat) {
+            let mut out = String::with_capacity(result.len());
+            let mut last_end = 0;
+            for m in re.find_iter(&result) {
+                let before_ok = result[..m.start()]
+                    .chars()
+                    .next_back()
+                    .map(|c| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(true);
+                let after_ok = result[m.end()..]
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(true);
+                if before_ok && after_ok {
+                    out.push_str(&result[last_end..m.start()]);
+                    out.push_str(&item.expansion);
+                    last_end = m.end();
+                }
+            }
+            out.push_str(&result[last_end..]);
+            result = out;
         }
     }
     result
@@ -2325,31 +2421,33 @@ pub fn apply_style_formatting(text: &str, style: &str, _target_app: &str) -> Str
             text.trim_end_matches('.').to_string()
         }
         "developer" | "code" => {
+            static DEV_REPS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+            let reps = DEV_REPS.get_or_init(|| {
+                let raw = [
+                    (r"(?i)\bclose\s+curly\s+brace\b", "}"),
+                    (r"(?i)\bopen\s+curly\s+brace\b", "{"),
+                    (r"(?i)\bcurly\s+brace\b", "{"),
+                    (r"(?i)\bclose\s+square\s+bracket\b", "]"),
+                    (r"(?i)\bopen\s+square\s+bracket\b", "["),
+                    (r"(?i)\bclose\s+bracket\b", "]"),
+                    (r"(?i)\bopen\s+bracket\b", "["),
+                    (r"(?i)\bclose\s+paren(?:thesis)?\b", ")"),
+                    (r"(?i)\bopen\s+paren(?:thesis)?\b", "("),
+                    (r"(?i)\barrow\s+function\b", " =>"),
+                    (r"(?i)\btriple\s+equals?\b", " ==="),
+                    (r"(?i)\bdouble\s+equals?\b", " =="),
+                    (r"(?i)\bnot\s+equals?\b", " !="),
+                    (r"(?i)\bgreater\s+than\s+or\s+equal(?:\s+to)?\b", " >="),
+                    (r"(?i)\bless\s+than\s+or\s+equal(?:\s+to)?\b", " <="),
+                    (r"(?i)\bcolon\b", ":"),
+                    (r"(?i)\bsemicolon\b", ";"),
+                    (r"(?i)\bbacktick\b", "`"),
+                ];
+                raw.into_iter().filter_map(|(pat, repl)| Regex::new(pat).ok().map(|re| (re, repl))).collect()
+            });
             let mut dev = text.to_string();
-            let replacements = [
-                (r"(?i)\bclose\s+curly\s+brace\b", "}"),
-                (r"(?i)\bopen\s+curly\s+brace\b", "{"),
-                (r"(?i)\bcurly\s+brace\b", "{"),
-                (r"(?i)\bclose\s+square\s+bracket\b", "]"),
-                (r"(?i)\bopen\s+square\s+bracket\b", "["),
-                (r"(?i)\bclose\s+bracket\b", "]"),
-                (r"(?i)\bopen\s+bracket\b", "["),
-                (r"(?i)\bclose\s+paren(?:thesis)?\b", ")"),
-                (r"(?i)\bopen\s+paren(?:thesis)?\b", "("),
-                (r"(?i)\barrow\s+function\b", " =>"),
-                (r"(?i)\btriple\s+equals?\b", " ==="),
-                (r"(?i)\bdouble\s+equals?\b", " =="),
-                (r"(?i)\bnot\s+equals?\b", " !="),
-                (r"(?i)\bgreater\s+than\s+or\s+equal(?:\s+to)?\b", " >="),
-                (r"(?i)\bless\s+than\s+or\s+equal(?:\s+to)?\b", " <="),
-                (r"(?i)\bcolon\b", ":"),
-                (r"(?i)\bsemicolon\b", ";"),
-                (r"(?i)\bbacktick\b", "`"),
-            ];
-            for (pat, repl) in replacements {
-                if let Ok(re) = Regex::new(pat) {
-                    dev = re.replace_all(&dev, repl).to_string();
-                }
+            for (re, repl) in reps {
+                dev = re.replace_all(&dev, *repl).to_string();
             }
             dev
         }
@@ -2473,11 +2571,12 @@ pub async fn generate_meeting_summary(raw_transcript: &str) -> Result<crate::db:
         })
         .collect();
 
-    // 3. Dynamic Synthesis of Executive Summary
-    let summary = if cleaned.len() <= 180 {
+    // 3. Dynamic Synthesis of Executive Summary (UTF-8 char-boundary safe)
+    let summary = if cleaned.chars().count() <= 180 {
         format!("Discussion Summary: {}", cleaned)
     } else {
-        let first_sentence = sentences.first().cloned().unwrap_or_else(|| cleaned[..180].to_string());
+        let fallback_prefix: String = cleaned.chars().take(180).collect();
+        let first_sentence = sentences.first().cloned().unwrap_or(fallback_prefix);
         let second_sentence = sentences.get(1).cloned().unwrap_or_default();
         if !second_sentence.is_empty() {
             format!("Executive alignment on: {} Key follow-up: {}", first_sentence, second_sentence)

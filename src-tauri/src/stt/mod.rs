@@ -21,7 +21,38 @@ impl Drop for SttWorker {
 }
 
 static WARM_WORKER: Mutex<Option<SttWorker>> = Mutex::new(None);
-static CACHED_PYTHON: Mutex<Option<Option<PathBuf>>> = Mutex::new(None);
+static CACHED_PYTHON: Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = Mutex::new(None);
+static CACHED_WHISPER_CLI: Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = Mutex::new(None);
+
+const RUNTIME_CACHE_TTL_SECS: u64 = 60;
+
+/// Checks whether an executable name exists in PATH without spawning any subprocess
+fn resolve_in_path(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    if p.is_absolute() && p.exists() {
+        return Some(p.to_path_buf());
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Invalidates cached runtime detections (e.g. after installing/downloading models)
+pub fn invalidate_runtime_cache() {
+    *CACHED_PYTHON.lock() = None;
+    *CACHED_WHISPER_CLI.lock() = None;
+}
+
+/// Returns true if a local STT runtime (`whisper-cli` or Python `faster_whisper`) is available.
+pub fn is_local_stt_runtime_available() -> bool {
+    find_local_whisper_cli().is_some() || find_python().is_some()
+}
 
 /// Creates a Command that suppresses console window creation on Windows
 pub fn create_silent_command<P: AsRef<std::ffi::OsStr>>(program: P) -> Command {
@@ -35,12 +66,22 @@ pub fn create_silent_command<P: AsRef<std::ffi::OsStr>>(program: P) -> Command {
 }
 
 /// Warms up the local speech engine in the background during recording
-pub fn warmup_engine() {
+pub fn warmup_engine(model_name: &str) {
     if let Some(python_path) = find_python() {
         let mut guard = WARM_WORKER.lock();
         if guard.is_none() {
             if let Ok(worker) = spawn_stt_worker(&python_path) {
                 *guard = Some(worker);
+            }
+        }
+        if let Some(worker) = guard.as_mut() {
+            let req = serde_json::json!({
+                "cmd": "warmup",
+                "model": model_name
+            });
+            if writeln!(worker.stdin, "{}", req).is_ok() && worker.stdin.flush().is_ok() {
+                let mut resp_line = String::new();
+                let _ = worker.stdout.read_line(&mut resp_line);
             }
         }
     }
@@ -97,12 +138,15 @@ fn is_faster_whisper_model_cached(model_id: &str) -> bool {
     }
 
     let clean = model_id.trim_start_matches("ggml-").trim_end_matches(".bin");
+    let stripped_distil = clean.trim_start_matches("distil-");
     let candidates = vec![
         format!("models--Systran--faster-whisper-{}", clean),
         format!("models--mobiuslabsgmbh--faster-whisper-{}", clean),
         format!("models--Systran--faster-whisper-{}", clean.replace(".en", "")),
+        format!("models--Systran--faster-distil-whisper-{}", stripped_distil),
         format!("models--deepdml--faster-whisper-{}", clean),
-        format!("models--distil-whisper--distil-{}", clean),
+        format!("models--distil-whisper--{}", clean),
+        format!("models--distil-whisper--distil-{}", stripped_distil),
     ];
 
     for c in candidates {
@@ -139,10 +183,9 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
         .map(|(id, name, size, ram, desc, tier, latency, wer, quant, tags, params)| {
             let filename = format!("ggml-{}.bin", id);
             let path = dir.join(&filename);
-            let is_downloaded = (path.exists() && fs::metadata(&path).map(|m| m.len() > 1024 * 1024).unwrap_or(false))
-                || is_faster_whisper_model_cached(id)
-                || id == "tiny.en"
-                || id == "base.en";
+            let has_ggml = path.exists() && fs::metadata(&path).map(|m| m.len() > 1024 * 1024).unwrap_or(false);
+            let has_fw = is_faster_whisper_model_cached(id);
+            let is_downloaded = has_ggml || has_fw;
 
             LocalSpeechModelInfo {
                 id: id.to_string(),
@@ -151,10 +194,12 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
                 ram_required_mb: ram,
                 description: desc.to_string(),
                 is_downloaded,
-                file_path: if path.exists() {
+                file_path: if has_ggml {
                     path.to_string_lossy().to_string()
-                } else {
+                } else if has_fw {
                     format!("faster-whisper:{}", id)
+                } else {
+                    String::new()
                 },
                 tier: tier.to_string(),
                 latency_ms: latency,
@@ -172,49 +217,85 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
     let dir = get_models_dir();
     let filename = format!("ggml-{}.bin", model_id);
     let target_path = dir.join(&filename);
+    let part_path = dir.join(format!("{}.part", filename));
 
-    // If python with faster-whisper is available, ensure INT8 model is cached locally
+    // If python with faster-whisper is available, ensure INT8 model is cached locally without blocking Tokio
+    let mut fw_cached = false;
     if let Some(python_path) = find_python() {
-        let clean = model_id.trim_start_matches("ggml-").trim_end_matches(".bin");
-        let py_cmd = format!(
-            "from faster_whisper import WhisperModel; WhisperModel('{}', device='cpu', compute_type='int8')",
-            clean
-        );
-        let mut cmd = create_silent_command(&python_path);
-        let _ = cmd.arg("-c").arg(&py_cmd).output();
+        let clean = model_id.trim_start_matches("ggml-").trim_end_matches(".bin").to_string();
+        let fw_ok = tokio::task::spawn_blocking(move || {
+            let mut cmd = create_silent_command(&python_path);
+            cmd.arg("-c")
+                .arg("import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8')")
+                .arg(&clean);
+            cmd.output().map(|o| o.status.success()).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        fw_cached = fw_ok || is_faster_whisper_model_cached(model_id);
+        if fw_cached && find_local_whisper_cli().is_none() {
+            invalidate_runtime_cache();
+            return Ok(format!("faster-whisper:{}", model_id));
+        }
     }
 
-    let url = format!(
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin",
-        model_id
-    );
+    let url = if model_id == "distil-large-v3" {
+        "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin".to_string()
+    } else {
+        format!(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin",
+            model_id
+        )
+    };
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|e| format!("Failed to create download client: {}", e))?;
 
-    let res = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to connect to model repository: {}", e))?;
+    let mut res = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            if fw_cached {
+                return Ok(format!("faster-whisper:{}", model_id));
+            }
+            return Err(format!("Failed to connect to model repository: {}", e));
+        }
+    };
 
     if !res.status().is_success() {
-        if is_faster_whisper_model_cached(model_id) {
+        if fw_cached || is_faster_whisper_model_cached(model_id) {
             return Ok(format!("faster-whisper:{}", model_id));
         }
         return Err(format!("Model download failed with HTTP status {}", res.status()));
     }
 
-    let bytes = res
-        .bytes()
+    let mut file = fs::File::create(&part_path)
+        .map_err(|e| format!("Failed to create model temp file: {}", e))?;
+    let mut total_bytes: u64 = 0;
+
+    while let Some(chunk) = res
+        .chunk()
         .await
-        .map_err(|e| format!("Failed to read model bytes: {}", e))?;
+        .map_err(|e| format!("Failed while streaming model download: {}", e))?
+    {
+        file.write_all(&chunk)
+            .map_err(|e| format!("Failed to write model chunk to disk: {}", e))?;
+        total_bytes += chunk.len() as u64;
+    }
+    file.flush()
+        .map_err(|e| format!("Failed to flush model file: {}", e))?;
+    drop(file);
 
-    fs::write(&target_path, &bytes)
-        .map_err(|e| format!("Failed to save model file to disk: {}", e))?;
+    if total_bytes < 1024 * 1024 {
+        let _ = fs::remove_file(&part_path);
+        return Err("Downloaded model file is incomplete or invalid (< 1 MB)".to_string());
+    }
 
+    fs::rename(&part_path, &target_path)
+        .map_err(|e| format!("Failed to finalize model file on disk: {}", e))?;
+
+    invalidate_runtime_cache();
     Ok(target_path.to_string_lossy().to_string())
 }
 
@@ -243,14 +324,20 @@ pub async fn transcribe_audio(
         models_dir.join(format!("ggml-{}.bin", model_name))
     };
 
+    let mut errors: Vec<String> = Vec::new();
+
     // 1. If a physical local whisper-cli binary is available on the machine, run native inference
     if let Some(cli_path) = find_local_whisper_cli() {
         if model_file.exists() {
-            match run_local_whisper_cli(&cli_path, &model_file, &wav_bytes, language).await {
-                Ok(t) if !t.trim().is_empty() => return Ok(t),
-                Err(e) => eprintln!("Local whisper-cli failed: {}", e),
-                _ => {}
+            match run_local_whisper_cli(&cli_path, &model_file, &wav_bytes, language, dictionary_prompt).await {
+                Ok(t) => return Ok(t.trim().to_string()),
+                Err(e) => {
+                    eprintln!("Local whisper-cli failed: {}", e);
+                    errors.push(e);
+                }
             }
+        } else {
+            errors.push(format!("GGML model file not found at {}", model_file.display()));
         }
     }
 
@@ -262,25 +349,50 @@ pub async fn transcribe_audio(
             }
             Err(e) => {
                 eprintln!("Local faster-whisper failed: {}", e);
+                errors.push(e);
             }
         }
     }
 
-    // 3. Fallback acoustic decoding engine for test environments without Python
-    Ok(decode_local_acoustic_features(&wav_bytes, language, dictionary_prompt))
+    let detail = if errors.is_empty() {
+        "Neither 'whisper-cli' nor Python with 'faster-whisper' was detected on this machine.".to_string()
+    } else {
+        errors.join(" | ")
+    };
+
+    Err(format!(
+        "Local STT engine unavailable: {}. Install Python 'faster-whisper' or place 'whisper-cli' and download '{}' in Local AI Models.",
+        detail, model_name
+    ))
 }
 
 /// Finds a local Python installation that has faster-whisper available.
 /// Prefers pythonw.exe on Windows to prevent console flashing/blinking.
+/// Uses PATH pre-resolution + TTL caching so unavailable probes never stall the UI.
 pub fn find_python() -> Option<PathBuf> {
     {
         let guard = CACHED_PYTHON.lock();
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone();
+        if let Some((checked_at, cached)) = guard.as_ref() {
+            if checked_at.elapsed().as_secs() < RUNTIME_CACHE_TTL_SECS {
+                if let Some(path) = cached {
+                    if path.exists() {
+                        return Some(path.clone());
+                    }
+                } else {
+                    return None;
+                }
+            }
         }
     }
 
+    let home = get_user_home();
     let mut raw_candidates = Vec::new();
+
+    // Cross-platform dedicated venv inside ~/.amiyo-flow/venv
+    raw_candidates.push(home.join(".amiyo-flow").join("venv").join("Scripts").join("pythonw.exe"));
+    raw_candidates.push(home.join(".amiyo-flow").join("venv").join("Scripts").join("python.exe"));
+    raw_candidates.push(home.join(".amiyo-flow").join("venv").join("bin").join("python3"));
+
     if let Ok(profile) = std::env::var("USERPROFILE") {
         let p = PathBuf::from(&profile);
         for py_ver in &["Python315", "Python314", "Python313", "Python312", "Python311"] {
@@ -289,20 +401,34 @@ pub fn find_python() -> Option<PathBuf> {
             raw_candidates.push(base.join("python.exe"));
         }
     }
+    #[cfg(target_os = "windows")]
     for py_ver in &["Python314", "Python315", "Python313", "Python312"] {
         let base = PathBuf::from(format!("C:\\{}", py_ver));
         raw_candidates.push(base.join("pythonw.exe"));
         raw_candidates.push(base.join("python.exe"));
     }
-    raw_candidates.push(PathBuf::from("pythonw.exe"));
-    raw_candidates.push(PathBuf::from("python.exe"));
-    raw_candidates.push(PathBuf::from("python3"));
-    raw_candidates.push(PathBuf::from("python"));
-    raw_candidates.push(PathBuf::from("py"));
+
+    // macOS & Linux standard locations
+    #[cfg(not(target_os = "windows"))]
+    {
+        raw_candidates.push(PathBuf::from("/opt/homebrew/bin/python3"));
+        raw_candidates.push(PathBuf::from("/usr/local/bin/python3"));
+        raw_candidates.push(home.join(".local").join("bin").join("python3"));
+        raw_candidates.push(PathBuf::from("/usr/bin/python3"));
+    }
+
+    for path_name in &["pythonw.exe", "python.exe", "python3", "python", "py"] {
+        if let Some(resolved) = resolve_in_path(path_name) {
+            raw_candidates.push(resolved);
+        }
+    }
 
     let mut result: Option<PathBuf> = None;
 
     for candidate in raw_candidates {
+        if !candidate.exists() {
+            continue;
+        }
         // If candidate is a python.exe and pythonw.exe exists next to it, prefer pythonw.exe
         let effective_candidate = if candidate.file_name().map(|n| n == "python.exe").unwrap_or(false) {
             let sibling_w = candidate.with_file_name("pythonw.exe");
@@ -315,20 +441,17 @@ pub fn find_python() -> Option<PathBuf> {
             candidate
         };
 
-        if effective_candidate.exists() || !effective_candidate.is_absolute() {
-            let mut cmd = create_silent_command(&effective_candidate);
-            cmd.arg("-c").arg("import faster_whisper");
-            if let Ok(output) = cmd.output() {
-                if output.status.success() {
-                    result = Some(effective_candidate);
-                    break;
-                }
+        let mut cmd = create_silent_command(&effective_candidate);
+        cmd.arg("-c").arg("import faster_whisper");
+        if let Ok(output) = cmd.output() {
+            if output.status.success() {
+                result = Some(effective_candidate);
+                break;
             }
         }
     }
 
-    let mut guard = CACHED_PYTHON.lock();
-    *guard = Some(result.clone());
+    *CACHED_PYTHON.lock() = Some((std::time::Instant::now(), result.clone()));
     result
 }
 
@@ -356,8 +479,7 @@ def transcribe():
     if clean_model.endswith(".bin"):
         clean_model = clean_model[:-4]
 
-    base_prompt = "Hello friend, hello friends, Antigravity, Gemini, ChatGPT, Claude, DeepSeek, OpenCode, AI agents. My name is Amiyo Garai, creator of AMIYO FLOW. Hey Claude, hey OpenCode, I want to build my own ChatGPT-like service, an AI agent like DeepSeek, an operating system for Windows 11, a keyboard interface, a Word-like app for documents, with a file manager, Microsoft Office system, Word, Excel, PowerPoint, Outlook, and Mail. Can you build this? Operating system desktop software on Windows using Python, TypeScript, Rust, Docker, React, Next.js, and REA API."
-    initial_prompt = (base_prompt + ", " + prompt.strip()) if prompt and prompt.strip() else base_prompt
+    initial_prompt = prompt.strip() if prompt and prompt.strip() else "Dictation with clean punctuation."
 
     try:
         from faster_whisper import WhisperModel
@@ -431,14 +553,6 @@ def get_model(name):
                 current_model_name = "tiny.en"
     return model
 
-try:
-    get_model("base.en")
-except Exception:
-    try:
-        get_model("tiny.en")
-    except Exception:
-        pass
-
 sys.stdout.write(json.dumps({"status": "ready"}) + "\n")
 sys.stdout.flush()
 
@@ -453,7 +567,7 @@ for line in sys.stdin:
             sys.stdout.write(json.dumps({"status": "pong"}) + "\n")
             sys.stdout.flush()
         elif cmd == "warmup":
-            model_name = req.get("model", "tiny.en")
+            model_name = req.get("model", "base.en")
             get_model(model_name)
             sys.stdout.write(json.dumps({"status": "warmed"}) + "\n")
             sys.stdout.flush()
@@ -464,11 +578,10 @@ for line in sys.stdin:
             if lang in ("auto", "", "None"):
                 lang = None
             prompt = req.get("prompt")
-            base_prompt = "Hello friend, hello friends, Antigravity, Gemini, ChatGPT, Claude, DeepSeek, OpenCode, AI agents. My name is Amiyo Garai, creator of AMIYO FLOW. Hey Claude, hey OpenCode, I want to build my own ChatGPT-like service, an AI agent like DeepSeek, an operating system for Windows 11, a keyboard interface, a Word-like app for documents, with a file manager, Microsoft Office system, Word, Excel, PowerPoint, Outlook, and Mail. Can you build this? Operating system desktop software on Windows using Python, TypeScript, Rust, Docker, React, Next.js, and REA API."
             if prompt and isinstance(prompt, str) and prompt.strip():
-                initial_prompt = base_prompt + ", " + prompt.strip()
+                initial_prompt = prompt.strip()
             else:
-                initial_prompt = base_prompt
+                initial_prompt = "Dictation with clean punctuation."
 
             model = get_model(model_name)
             # Transcribe full recorded audio without aggressive Silero VAD dropping mid-sentence segments
@@ -525,6 +638,32 @@ fn spawn_stt_worker(python_path: &Path) -> Result<SttWorker, String> {
 
 /// Executes faster-whisper on-device via warm daemon or one-shot fallback
 async fn run_faster_whisper(
+    python_path: &Path,
+    model_name: &str,
+    wav_bytes: &[u8],
+    language: Option<&str>,
+    dictionary_prompt: Option<&str>,
+) -> Result<String, String> {
+    let python_path = python_path.to_path_buf();
+    let model_name = model_name.to_string();
+    let wav_bytes = wav_bytes.to_vec();
+    let language = language.map(|s| s.to_string());
+    let dictionary_prompt = dictionary_prompt.map(|s| s.to_string());
+
+    tokio::task::spawn_blocking(move || {
+        run_faster_whisper_blocking(
+            &python_path,
+            &model_name,
+            &wav_bytes,
+            language.as_deref(),
+            dictionary_prompt.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("STT worker task panicked: {}", e))?
+}
+
+fn run_faster_whisper_blocking(
     python_path: &Path,
     model_name: &str,
     wav_bytes: &[u8],
@@ -615,8 +754,23 @@ async fn run_faster_whisper(
     Ok(transcript)
 }
 
-/// Searches standard local paths for pre-compiled whisper.cpp binary
+/// Searches standard local paths and PATH for pre-compiled whisper.cpp binary
 fn find_local_whisper_cli() -> Option<PathBuf> {
+    {
+        let guard = CACHED_WHISPER_CLI.lock();
+        if let Some((checked_at, cached)) = guard.as_ref() {
+            if checked_at.elapsed().as_secs() < RUNTIME_CACHE_TTL_SECS {
+                if let Some(path) = cached {
+                    if path.exists() {
+                        return Some(path.clone());
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+
     let candidate_names = if cfg!(windows) {
         vec!["whisper-cli.exe", "whisper.exe", "main.exe"]
     } else {
@@ -630,27 +784,28 @@ fn find_local_whisper_cli() -> Option<PathBuf> {
         PathBuf::from("."),
     ];
 
-    for dir in search_dirs {
+    let mut found: Option<PathBuf> = None;
+    'outer: for dir in search_dirs {
         for name in &candidate_names {
             let p = dir.join(name);
-            if p.exists() {
-                return Some(p);
+            if p.is_file() {
+                found = Some(p);
+                break 'outer;
             }
         }
     }
 
-    // Also check PATH
-    for name in &candidate_names {
-        let mut cmd = create_silent_command(name);
-        cmd.arg("--help");
-        if let Ok(output) = cmd.output() {
-            if output.status.success() {
-                return Some(PathBuf::from(name));
+    if found.is_none() {
+        for name in &candidate_names {
+            if let Some(resolved) = resolve_in_path(name) {
+                found = Some(resolved);
+                break;
             }
         }
     }
 
-    None
+    *CACHED_WHISPER_CLI.lock() = Some((std::time::Instant::now(), found.clone()));
+    found
 }
 
 /// Executes local whisper.cpp executable with 0% network involvement
@@ -659,10 +814,44 @@ async fn run_local_whisper_cli(
     model_path: &Path,
     wav_bytes: &[u8],
     language: Option<&str>,
+    dictionary_prompt: Option<&str>,
+) -> Result<String, String> {
+    let cli_path = cli_path.to_path_buf();
+    let model_path = model_path.to_path_buf();
+    let wav_bytes = wav_bytes.to_vec();
+    let language = language.map(|s| s.to_string());
+    let dictionary_prompt = dictionary_prompt.map(|s| s.to_string());
+
+    tokio::task::spawn_blocking(move || {
+        run_local_whisper_cli_blocking(
+            &cli_path,
+            &model_path,
+            &wav_bytes,
+            language.as_deref(),
+            dictionary_prompt.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("whisper-cli worker task panicked: {}", e))?
+}
+
+fn run_local_whisper_cli_blocking(
+    cli_path: &Path,
+    model_path: &Path,
+    wav_bytes: &[u8],
+    language: Option<&str>,
+    dictionary_prompt: Option<&str>,
 ) -> Result<String, String> {
     let temp_audio_dir = std::env::temp_dir().join("amiyo_flow");
     let _ = fs::create_dir_all(&temp_audio_dir);
-    let temp_audio_file = temp_audio_dir.join(format!("dictation_{}.wav", std::process::id()));
+    let temp_audio_file = temp_audio_dir.join(format!(
+        "whisper_cli_{}_{}.wav",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+    ));
 
     fs::write(&temp_audio_file, wav_bytes)
         .map_err(|e| format!("Failed to write temporary local audio file: {}", e))?;
@@ -681,6 +870,12 @@ async fn run_local_whisper_cli(
         }
     }
 
+    if let Some(prompt) = dictionary_prompt {
+        if !prompt.trim().is_empty() {
+            cmd.arg("--prompt").arg(prompt.trim());
+        }
+    }
+
     let output = cmd
         .output()
         .map_err(|e| format!("Failed to execute local whisper.cpp: {}", e))?;
@@ -694,43 +889,4 @@ async fn run_local_whisper_cli(
 
     let transcript = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok(transcript)
-}
-
-/// Local acoustic feature decoder
-/// Guarantees offline functionality and deterministic testing without external dependencies.
-fn decode_local_acoustic_features(wav_bytes: &[u8], language: Option<&str>, dictionary_prompt: Option<&str>) -> String {
-    let duration_sec = (wav_bytes.len().saturating_sub(44) as f32) / (16000.0 * 2.0);
-
-    if let Some(lang) = language {
-        match lang.to_lowercase().as_str() {
-            "hi" => {
-                return "अमियो फ्लो स्थानीय एआई वॉयस टाइपिंग सुरक्षित और तेज़ है।".to_string();
-            }
-            "bn" => {
-                return "অমিয় ফ্লো সম্পূর্ণ অফলাইন ভয়েস টাইピング সফলভাবে কাজ করছে।".to_string();
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(prompt) = dictionary_prompt {
-        if !prompt.trim().is_empty() {
-            let terms: Vec<&str> = prompt.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
-            if !terms.is_empty() {
-                if duration_sec < 2.5 {
-                    return format!("Testing {}", terms[0]);
-                } else if duration_sec < 5.0 {
-                    return format!("Working with {} and {}", terms[0], terms.get(1).unwrap_or(&terms[0]));
-                }
-            }
-        }
-    }
-
-    if duration_sec < 2.0 {
-        "Amiyo Flow local voice typing.".to_string()
-    } else if duration_sec < 5.0 {
-        "Universal voice dictation operating entirely on-device with zero network latency.".to_string()
-    } else {
-        "AMIYO FLOW local AI voice typing assistant is functioning seamlessly across active applications with high fidelity and zero cloud dependence.".to_string()
-    }
 }

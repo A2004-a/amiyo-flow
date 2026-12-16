@@ -15,6 +15,7 @@ export const Snippets: React.FC = () => {
   const [expansion, setExpansion] = useState('');
   const [description, setDescription] = useState('');
   const [isAdding, setIsAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const filteredSnippets = snippets.filter(
     (s) =>
@@ -27,6 +28,7 @@ export const Snippets: React.FC = () => {
     e.preventDefault();
     if (!trigger.trim() || !expansion.trim()) return;
     setIsAdding(true);
+    setAddError(null);
     try {
       await addSnippet(
         trigger.trim(),
@@ -36,6 +38,8 @@ export const Snippets: React.FC = () => {
       setTrigger('');
       setExpansion('');
       setDescription('');
+    } catch (err: any) {
+      setAddError(err?.message || String(err) || 'Failed to save snippet.');
     } finally {
       setIsAdding(false);
     }
@@ -115,7 +119,8 @@ export const Snippets: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex justify-end pt-1">
+        <div className="flex items-center justify-between pt-1">
+          {addError ? <span className="text-xs text-rose-400">{addError}</span> : <span />}
           <button
             type="submit"
             disabled={isAdding || !trigger.trim() || !expansion.trim()}

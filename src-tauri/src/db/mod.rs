@@ -137,23 +137,28 @@ impl Database {
     }
 
     fn seed_defaults(&self) -> Result<(), rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap();
 
-        // Seed default settings if not exist
+        let seed_ver: Option<String> = conn
+            .query_row("SELECT value FROM settings WHERE key = 'seed_version'", [], |r| r.get(0))
+            .ok();
+        if seed_ver.as_deref() == Some("2") {
+            return Ok(());
+        }
+
+        let tx = conn.transaction()?;
+
+        // Seed default settings if not exist (zero plaintext secrets stored in SQLite)
         let default_settings = [
             ("hotkey", "Control+Space"),
             ("hold_to_talk", "false"),
             ("style", "Professional"),
             ("language", "auto"),
-            ("stt_provider", "groq"),
-            ("ai_provider", "groq"),
-            ("groq_api_key", ""),
-            ("openai_api_key", ""),
-            ("anthropic_api_key", ""),
-            ("gemini_api_key", ""),
+            ("local_stt_model", "base.en"),
+            ("local_llm_model", "heuristic-rule-engine"),
             ("auto_insert", "true"),
             ("use_clipboard", "false"),
-            ("restore_clipboard_delay_ms", "35"),
+            ("restore_clipboard_delay_ms", "350"),
             ("audio_retention", "0"), // 0 = delete immediately
             ("theme", "dark"),
             ("audio_device", "default"),
@@ -169,27 +174,27 @@ impl Database {
         ];
 
         for (k, v) in default_settings.iter() {
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
                 params![k, v],
             )?;
         }
 
+        // Scrub any legacy plaintext API key entries from SQLite
+        let _ = tx.execute(
+            "DELETE FROM settings WHERE key IN ('groq_api_key', 'openai_api_key', 'anthropic_api_key', 'gemini_api_key')",
+            [],
+        );
+
         // Migrate legacy 1.8s silence cutoff to recommended 2.5s conversational pause wait
-        let _ = conn.execute(
+        let _ = tx.execute(
             "UPDATE settings SET value = '2500' WHERE key = 'silence_cutoff_ms' AND value = '1800'",
             [],
         );
 
         // Migrate legacy hotkey if set to CommandOrControl variants
-        let _ = conn.execute(
+        let _ = tx.execute(
             "UPDATE settings SET value = 'Control+Space' WHERE key = 'hotkey' AND (value = 'CommandOrControl+Shift+Space' OR value LIKE '%CommandOrControl%')",
-            [],
-        );
-
-        // Ensure safe Direct Unicode injection is default (eliminates clipboard race condition)
-        let _ = conn.execute(
-            "UPDATE settings SET value = 'false' WHERE key = 'use_clipboard' AND value = 'true'",
             [],
         );
 
@@ -243,51 +248,10 @@ impl Database {
         for (w, r, c) in default_words.iter() {
             let id = uuid::Uuid::new_v4().to_string();
             let now = chrono::Utc::now().to_rfc3339();
-            let _ = conn.execute(
+            let _ = tx.execute(
                 "INSERT OR IGNORE INTO dictionary (id, word, replacement, category, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, w, r, c, now],
             );
-        }
-
-        // Ensure new phonetic and technical dictionary mappings are populated in existing databases
-        let additional_mappings = [
-            ("Microsoft OSU", "Microsoft Office", "Phonetics"),
-            ("OSU", "Office", "Phonetics"),
-            ("Take Claude", "Hey Claude", "Phonetics"),
-            ("PowerPoint", "PowerPoint", "Technical"),
-            ("Excel", "Excel", "Technical"),
-            ("Word", "Word", "Technical"),
-            ("Claude", "Claude", "Technical"),
-            ("Gemini", "Gemini", "Technical"),
-            ("Docker", "Docker", "Technical"),
-            ("Next.js", "Next.js", "Technical"),
-            ("Windows 11", "Windows 11", "Technical"),
-            ("OpenCode", "OpenCode", "Technical"),
-            ("open port", "OpenCode", "Phonetics"),
-            ("open code", "OpenCode", "Phonetics"),
-            ("K-A-B-O", "keyboard", "Phonetics"),
-            ("head-plot", "Hey Claude", "Phonetics"),
-            ("head plot", "Hey Claude", "Phonetics"),
-            ("charging device", "ChatGPT-like service", "Phonetics"),
-            ("DPC Kermit", "DeepSeek", "Phonetics"),
-            ("DPC", "DeepSeek", "Phonetics"),
-            ("DeepSeek", "DeepSeek", "Technical"),
-            ("build-a", "build a", "Phonetics"),
-        ];
-        for (w, r, c) in additional_mappings.iter() {
-            let exists: bool = conn.query_row(
-                "SELECT 1 FROM dictionary WHERE word = ?1",
-                params![w],
-                |_| Ok(true),
-            ).unwrap_or(false);
-            if !exists {
-                let id = uuid::Uuid::new_v4().to_string();
-                let now = chrono::Utc::now().to_rfc3339();
-                let _ = conn.execute(
-                    "INSERT INTO dictionary (id, word, replacement, category, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, w, r, c, now],
-                );
-            }
         }
 
         // Seed default snippets
@@ -301,11 +265,17 @@ impl Database {
         for (tr, exp, desc) in default_snippets.iter() {
             let id = uuid::Uuid::new_v4().to_string();
             let now = chrono::Utc::now().to_rfc3339();
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO snippets (id, trigger, expansion, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![id, tr, exp, desc, now],
             )?;
         }
+
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('seed_version', '2') ON CONFLICT(key) DO UPDATE SET value = '2'",
+            [],
+        )?;
+        tx.commit()?;
 
         Ok(())
     }
@@ -424,19 +394,27 @@ impl Database {
     }
 
     pub fn add_dictionary_word(&self, word: &str, replacement: &str, category: &str) -> Result<DictionaryItem, rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO dictionary (id, word, replacement, category, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO dictionary (id, word, replacement, category, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(word) DO UPDATE SET replacement = excluded.replacement, category = excluded.category",
             params![id, word, replacement, category, now],
         )?;
+        let (actual_id, actual_created): (String, String) = conn
+            .query_row(
+                "SELECT id, created_at FROM dictionary WHERE word = ?1",
+                params![word],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap_or((id, now));
         Ok(DictionaryItem {
-            id,
+            id: actual_id,
             word: word.to_string(),
             replacement: replacement.to_string(),
             category: category.to_string(),
-            created_at: now,
+            created_at: actual_created,
         })
     }
 
@@ -469,19 +447,27 @@ impl Database {
     }
 
     pub fn add_snippet(&self, trigger: &str, expansion: &str, description: &str) -> Result<SnippetItem, rusqlite::Error> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO snippets (id, trigger, expansion, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO snippets (id, trigger, expansion, description, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(trigger) DO UPDATE SET expansion = excluded.expansion, description = excluded.description",
             params![id, trigger, expansion, description, now],
         )?;
+        let (actual_id, actual_created): (String, String) = conn
+            .query_row(
+                "SELECT id, created_at FROM snippets WHERE trigger = ?1",
+                params![trigger],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap_or((id, now));
         Ok(SnippetItem {
-            id,
+            id: actual_id,
             trigger: trigger.to_string(),
             expansion: expansion.to_string(),
             description: description.to_string(),
-            created_at: now,
+            created_at: actual_created,
         })
     }
 
@@ -569,14 +555,16 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut total_words: i64 = 0;
         let mut total_dictations: i64 = 0;
+        let mut total_duration_ms: i64 = 0;
         let mut today_words: i64 = 0;
 
         let _ = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(word_count), 0) FROM history",
+            "SELECT COUNT(*), COALESCE(SUM(word_count), 0), COALESCE(SUM(duration_ms), 0) FROM history",
             [],
             |row| {
                 total_dictations = row.get(0)?;
                 total_words = row.get(1)?;
+                total_duration_ms = row.get(2)?;
                 Ok(())
             },
         );
@@ -592,11 +580,23 @@ impl Database {
             },
         );
 
-        // Average typing speed is ~40 WPM. Dictation is ~150 WPM.
-        // Time saved = (words / 40) - (words / 150) minutes
+        // Average typing speed is ~40 WPM.
         let words_f = total_words as f64;
-        let estimated_minutes_saved = (words_f / 40.0) - (words_f / 150.0);
-        let average_wpm = if total_dictations > 0 { 145.0 } else { 0.0 };
+        let estimated_minutes_saved = if total_duration_ms > 0 && total_words > 0 {
+            let typing_minutes = words_f / 40.0;
+            let dictation_minutes = (total_duration_ms as f64) / 60_000.0;
+            (typing_minutes - dictation_minutes).max(0.0)
+        } else {
+            (words_f / 40.0) - (words_f / 150.0)
+        };
+        let average_wpm = if total_dictations > 0 && total_duration_ms > 0 && total_words > 0 {
+            let mins = (total_duration_ms as f64) / 60_000.0;
+            (words_f / mins).clamp(20.0, 350.0)
+        } else if total_dictations > 0 {
+            145.0
+        } else {
+            0.0
+        };
 
         Ok(AnalyticsSummary {
             total_words,

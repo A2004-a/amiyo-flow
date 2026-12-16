@@ -1485,6 +1485,124 @@ fn test_image2_ai_agents_deepseek_and_biquad_noise_cancellation() {
     assert_eq!(cleaned_5, "We need to build the production system.");
 }
 
+#[tokio::test]
+async fn test_utf8_meeting_summary_and_snippet_boundaries() {
+    use amiyo_flow_lib::ai::{apply_snippets, generate_meeting_summary};
+    use amiyo_flow_lib::db::SnippetItem;
+
+    // 1. Multi-byte UTF-8 > 180 bytes without spaces or ASCII periods must not panic
+    let utf8_transcript = "অমিয় ফ্লো মিটিং বাংলা এবং हिंदी परीक्षण 🚀 ".repeat(15);
+    let meeting = generate_meeting_summary(&utf8_transcript).await.expect("UTF-8 summary should not panic");
+    assert!(!meeting.summary.is_empty());
+
+    // 2. Snippet boundaries must not corrupt substrings inside unrelated words
+    let snippets = vec![SnippetItem {
+        id: "1".into(),
+        trigger: "gh".into(),
+        expansion: "https://github.com".into(),
+        description: "".into(),
+        created_at: "".into(),
+    }];
+    let out = apply_snippets("Check the right gh link tonight", &snippets);
+    assert_eq!(out, "Check the right https://github.com link tonight");
+}
+
+#[test]
+fn test_router_hybrid_dictation_and_db_settings_integrity() {
+    use amiyo_flow_lib::ai::router::{AiOperatingMode, AiRouter, AiRouterConfig, TaskRoutingRule};
+    use amiyo_flow_lib::db::Database;
+
+    let mut cfg = AiRouterConfig::default();
+    cfg.mode = AiOperatingMode::Hybrid;
+    cfg.task_rules.insert(
+        "dictation".to_string(),
+        TaskRoutingRule {
+            engine_type: "cloud".to_string(),
+            provider_id: "groq".to_string(),
+            model: "llama-3.3-70b-versatile".to_string(),
+        },
+    );
+
+    let route = AiRouter::resolve_route(&cfg, "Professional");
+    assert!(!route.is_local);
+    assert_eq!(route.provider_id, "groq");
+
+    let db = Database::new_in_memory().expect("In-memory db");
+    assert!(db.get_setting("groq_api_key").is_none());
+    db.set_setting("use_clipboard", "true").expect("Set use_clipboard");
+    assert_eq!(db.get_setting("use_clipboard"), Some("true".to_string()));
+
+    // Verify dictionary and snippet upserts update cleanly instead of failing on UNIQUE constraint
+    let d1 = db.add_dictionary_word("CustomTerm", "CustomTerm", "Technical").expect("Insert dict");
+    let d2 = db.add_dictionary_word("CustomTerm", "Custom Term Pro", "Brands").expect("Upsert dict");
+    assert_eq!(d1.id, d2.id);
+    assert_eq!(d2.replacement, "Custom Term Pro");
+
+    let s1 = db.add_snippet(";custom", "Hello v1", "Test").expect("Insert snippet");
+    let s2 = db.add_snippet(";custom", "Hello v2", "Updated").expect("Upsert snippet");
+    assert_eq!(s1.id, s2.id);
+    assert_eq!(s2.expansion, "Hello v2");
+}
+
+#[test]
+fn test_dictionary_longest_match_symbol_tokens_and_pronoun_casing() {
+    use amiyo_flow_lib::ai::{apply_dictionary, polish_sentence_structure};
+    use amiyo_flow_lib::db::DictionaryItem;
+
+    // Longer multi-word entry must win over shorter entry even if added after alphabetically,
+    // and symbol-suffixed terms like "C++" must match cleanly at token boundaries.
+    let dict = vec![
+        DictionaryItem {
+            id: "1".into(),
+            word: "Amiyo".into(),
+            replacement: "Amiyo".into(),
+            category: "Names".into(),
+            created_at: "".into(),
+        },
+        DictionaryItem {
+            id: "2".into(),
+            word: "Amiyo Garai".into(),
+            replacement: "Amiyo Garai Pro".into(),
+            category: "Names".into(),
+            created_at: "".into(),
+        },
+        DictionaryItem {
+            id: "3".into(),
+            word: "c++".into(),
+            replacement: "C++20".into(),
+            category: "Technical".into(),
+            created_at: "".into(),
+        },
+    ];
+
+    let out = apply_dictionary("Built by amiyo garai using c++ today.", &dict);
+    assert_eq!(out, "Built by Amiyo Garai Pro using C++20 today.");
+
+    let polished = polish_sentence_structure("Im ready and Ive tested this.");
+    assert!(polished.contains("I'm ready"));
+    assert!(polished.contains("I've tested"));
+}
+
+#[test]
+fn test_os_name_normalization_and_articles() {
+    use amiyo_flow_lib::ai::heuristic_cleanup;
+
+    let res1 = heuristic_cleanup("we tested on mac os and i os and ipad os and chrome os");
+    assert!(res1.contains("macOS"), "Expected macOS, got '{}'", res1);
+    assert!(res1.contains("iOS"), "Expected iOS, got '{}'", res1);
+    assert!(res1.contains("iPadOS"), "Expected iPadOS, got '{}'", res1);
+    assert!(res1.contains("ChromeOS"), "Expected ChromeOS, got '{}'", res1);
+
+    let res2 = heuristic_cleanup("deploy to a ubuntu server with arch linux or windows eleven and a android phone using wsl");
+    assert!(res2.contains("an Ubuntu"), "Expected 'an Ubuntu', got '{}'", res2);
+    assert!(res2.contains("Arch Linux"), "Expected 'Arch Linux', got '{}'", res2);
+    assert!(res2.contains("Windows 11"), "Expected 'Windows 11', got '{}'", res2);
+    assert!(res2.contains("an Android"), "Expected 'an Android', got '{}'", res2);
+    assert!(res2.contains("WSL"), "Expected 'WSL', got '{}'", res2);
+}
+
+
+
 
 
 

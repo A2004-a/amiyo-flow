@@ -65,7 +65,7 @@ let mockSettings: AppSettings = {
   continuation_stitching: 'true',
   auto_insert: 'true',
   use_clipboard: 'false',
-  restore_clipboard_delay_ms: '35',
+  restore_clipboard_delay_ms: '350',
   audio_retention: '0',
   theme: 'dark',
   audio_device: 'default',
@@ -433,8 +433,8 @@ export const api = {
   listOllamaModels: async (endpoint?: string): Promise<OllamaModelItem[]> => {
     if (isTauri()) return invoke('list_ollama_models', { endpoint });
     return [
-      { name: 'llama3.2:1b', size: 1300000000, digest: 'sha256:abc123', modified_at: new Date().toISOString() },
-      { name: 'qwen2.5:0.5b', size: 398000000, digest: 'sha256:def456', modified_at: new Date().toISOString() },
+      { name: 'llama3.2:1b', size_bytes: 1300000000, size_human: '1.2 GB', size: 1300000000, digest: 'sha256:abc123', modified_at: new Date().toISOString() },
+      { name: 'qwen2.5:0.5b', size_bytes: 398000000, size_human: '380 MB', size: 398000000, digest: 'sha256:def456', modified_at: new Date().toISOString() },
     ];
   },
 
@@ -612,16 +612,23 @@ export const api = {
 
 export const onAudioLevel = (callback: (level: number) => void): (() => void) => {
   if (isTauri()) {
+    let cancelled = false;
     let unlisten: UnlistenFn | null = null;
-    listen<number>('amiyo-audio-level', (e) => callback(e.payload)).then((fn) => {
-      unlisten = fn;
+    listen<number>('amiyo-audio-level', (e) => {
+      if (!cancelled) callback(e.payload);
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }
-  // Mock browser simulator for audio level if recording
-  return () => { };
+  return () => {};
 };
 
 export const onDictationEvent = <T = unknown>(
@@ -629,28 +636,44 @@ export const onDictationEvent = <T = unknown>(
   callback: (payload: T) => void
 ): (() => void) => {
   if (isTauri()) {
+    let cancelled = false;
     let unlisten: UnlistenFn | null = null;
-    listen<T>(event, (e) => callback(e.payload)).then((fn) => {
-      unlisten = fn;
+    listen<T>(event, (e) => {
+      if (!cancelled) callback(e.payload);
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }
-  return () => { };
+  return () => {};
 };
 
 export const onNavigate = (callback: (page: string) => void): (() => void) => {
   if (isTauri()) {
+    let cancelled = false;
     let unlisten: UnlistenFn | null = null;
-    listen<string>('amiyo-navigate', (e) => callback(e.payload)).then((fn) => {
-      unlisten = fn;
+    listen<string>('amiyo-navigate', (e) => {
+      if (!cancelled) callback(e.payload);
+    }).then((fn) => {
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }
-  return () => { };
+  return () => {};
 };
 
 export const formatHotkeyDisplay = (key?: string): string => {

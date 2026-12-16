@@ -18,6 +18,7 @@ export const History: React.FC = () => {
   const [selectedApp, setSelectedApp] = useState<string>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const apps = Array.from(new Set(history.map((h) => h.target_app))).filter(Boolean);
 
@@ -32,9 +33,13 @@ export const History: React.FC = () => {
   });
 
   const handleCopy = async (id: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1500);
+    } catch (e) {
+      console.error('Failed to copy transcript', e);
+    }
   };
 
   const exportAsTxt = () => {
@@ -106,14 +111,34 @@ export const History: React.FC = () => {
             <Download className="w-3.5 h-3.5" />
             <span>Markdown</span>
           </button>
-          <button
-            onClick={clearAllHistory}
-            disabled={history.length === 0}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 text-rose-400 text-xs font-medium border border-rose-500/30 transition-all"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear All</span>
-          </button>
+          {confirmClear ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  clearAllHistory();
+                  setConfirmClear(false);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition-all cursor-pointer"
+              >
+                Confirm Clear
+              </button>
+              <button
+                onClick={() => setConfirmClear(false)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-all cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setConfirmClear(true)}
+              disabled={history.length === 0}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-40 text-rose-400 text-xs font-medium border border-rose-500/30 transition-all cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All</span>
+            </button>
+          )}
         </div>
       </div>
 

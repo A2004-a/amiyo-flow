@@ -11,7 +11,7 @@ interface DictationStore {
   rawText: string;
   cleanedText: string;
   errorMessage: string | null;
-  timerInterval: number | null;
+  timerInterval: ReturnType<typeof setInterval> | null;
   unlistenAudio: (() => void) | null;
   listenersInitialized: boolean;
 
@@ -25,16 +25,21 @@ interface DictationStore {
   setAudioLevel: (lvl: number) => void;
 }
 
-let autoResetTimer: number | null = null;
+let autoResetTimer: ReturnType<typeof setTimeout> | null = null;
 
 const scheduleAutoReset = (ms = 2500) => {
   if (autoResetTimer) {
-    window.clearTimeout(autoResetTimer);
+    clearTimeout(autoResetTimer);
   }
-  autoResetTimer = window.setTimeout(() => {
+  autoResetTimer = setTimeout(() => {
     const current = useDictationStore.getState();
     if (current.state === 'failed' || current.state === 'completed') {
-      current.reset();
+      useDictationStore.setState({
+        state: 'idle',
+        audioLevel: 0,
+        durationMs: 0,
+        errorMessage: null,
+      });
     }
     autoResetTimer = null;
   }, ms);
@@ -62,13 +67,13 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
 
     // Query initial backend state on mount to prevent any desync
     api.getRecordingState().then((backendState) => {
-      if (backendState && backendState.is_recording && backendState.duration_ms < 600_000) {
+      if (backendState && backendState.is_recording && backendState.duration_ms < 3_600_000) {
         const { timerInterval, unlistenAudio } = get();
         if (timerInterval) clearInterval(timerInterval);
         if (unlistenAudio) unlistenAudio();
 
         const startTime = Date.now() - backendState.duration_ms;
-        const timer = window.setInterval(() => {
+        const timer = setInterval(() => {
           set({ durationMs: Date.now() - startTime });
         }, 100);
 
@@ -106,7 +111,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
         if (unlistenAudio) unlistenAudio();
 
         const startTime = Date.now();
-        const timer = window.setInterval(() => {
+        const timer = setInterval(() => {
           set({ durationMs: Date.now() - startTime });
         }, 100);
 
@@ -231,6 +236,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
 
     return () => {
       unlistens.forEach((u) => u());
+      set({ listenersInitialized: false });
     };
   },
 
@@ -248,7 +254,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
       const target = await api.startRecording();
       const startTime = Date.now();
 
-      const timer = window.setInterval(() => {
+      const timer = setInterval(() => {
         set({ durationMs: Date.now() - startTime });
       }, 100);
 
@@ -291,7 +297,6 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
     set({ state: 'processing', timerInterval: null, unlistenAudio: null, audioLevel: 0 });
 
     try {
-      set({ state: 'inserting' });
       const res = await api.stopRecordingAndInsert();
       if (res.success) {
         set({
@@ -332,11 +337,13 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
   },
 
   pauseRecording: async () => {
+    if (get().state !== 'recording') return;
     await api.pauseRecording();
     set({ state: 'paused' });
   },
 
   resumeRecording: async () => {
+    if (get().state !== 'paused') return;
     await api.resumeRecording();
     set({ state: 'recording' });
   },

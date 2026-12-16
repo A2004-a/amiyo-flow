@@ -20,10 +20,38 @@ export const Analytics: React.FC = () => {
   const sortedApps = Object.entries(appCounts).sort((a, b) => b[1] - a[1]);
   const maxWords = sortedApps[0]?.[1] || 1;
 
-  // Days breakdown (simulated last 7 days chart)
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const dayValues = [340, 520, 810, 430, 950, 240, analytics.today_words || 380];
-  const maxDay = Math.max(...dayValues, 100);
+  // Real last-7-days word volume aggregated from local history
+  const dayBuckets: { label: string; words: number }[] = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - offset);
+    const nextD = new Date(d);
+    nextD.setDate(d.getDate() + 1);
+
+    const wordsForDay = history.reduce((sum, h) => {
+      const ts = new Date(h.timestamp).getTime();
+      if (!Number.isNaN(ts) && ts >= d.getTime() && ts < nextD.getTime()) {
+        return sum + (h.word_count || 0);
+      }
+      return sum;
+    }, 0);
+
+    dayBuckets.push({
+      label: d.toLocaleDateString(undefined, { weekday: 'short' }),
+      words: offset === 0 && wordsForDay === 0 ? analytics.today_words : wordsForDay,
+    });
+  }
+  const maxDay = Math.max(...dayBuckets.map((b) => b.words), 10);
+
+  const efficiencyBoostPct =
+    analytics.total_dictations > 0 && analytics.average_wpm > 40
+      ? Math.round(((analytics.average_wpm - 40) / 40) * 100)
+      : 0;
+  const speedMultiplier =
+    analytics.total_dictations > 0 && analytics.average_wpm > 0
+      ? (analytics.average_wpm / 40).toFixed(1)
+      : '0.0';
 
   return (
     <div className="p-6 space-y-6 max-w-5xl mx-auto overflow-y-auto h-[calc(100vh-40px)] scroll-smooth custom-scrollbar">
@@ -39,7 +67,7 @@ export const Analytics: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/10 border border-cyan-500/20 text-xs text-cyan-300 font-mono">
-          Productivity Index: Top 5%
+          {analytics.total_dictations > 0 ? `${speedMultiplier}x Typing Speed` : 'No Sessions Yet'}
         </div>
       </div>
 
@@ -84,7 +112,7 @@ export const Analytics: React.FC = () => {
             <Award className="w-4 h-4 text-violet-400" />
           </div>
           <div className="text-3xl font-extrabold text-white font-mono">
-            +260%
+            +{efficiencyBoostPct}%
           </div>
           <p className="text-[11px] text-slate-500">Writing velocity multiplier</p>
         </div>
@@ -100,17 +128,20 @@ export const Analytics: React.FC = () => {
         </div>
 
         <div className="h-40 flex items-end justify-between gap-3 pt-6 px-4">
-          {days.map((day, idx) => {
-            const val = dayValues[idx];
-            const heightPct = Math.max(12, (val / maxDay) * 100);
+          {dayBuckets.map((bucket, idx) => {
+            const heightPct = bucket.words > 0 ? Math.max(10, (bucket.words / maxDay) * 100) : 4;
             return (
-              <div key={day} className="flex-1 flex flex-col items-center gap-2 h-full justify-end">
-                <span className="text-[10px] text-slate-500 font-mono">{val}</span>
+              <div key={`${bucket.label}-${idx}`} className="flex-1 flex flex-col items-center gap-2 h-full justify-end">
+                <span className="text-[10px] text-slate-500 font-mono">{bucket.words}</span>
                 <div
                   style={{ height: `${heightPct}%` }}
-                  className="w-full max-w-[36px] rounded-t-lg bg-gradient-to-t from-cyan-600 to-cyan-400 hover:from-cyan-500 hover:to-cyan-300 transition-all shadow-sm"
+                  className={`w-full max-w-[36px] rounded-t-lg transition-all shadow-sm ${
+                    bucket.words > 0
+                      ? 'bg-gradient-to-t from-cyan-600 to-cyan-400 hover:from-cyan-500 hover:to-cyan-300'
+                      : 'bg-slate-800/60'
+                  }`}
                 />
-                <span className="text-[11px] text-slate-400 font-medium">{day}</span>
+                <span className="text-[11px] text-slate-400 font-medium">{bucket.label}</span>
               </div>
             );
           })}

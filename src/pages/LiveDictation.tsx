@@ -53,17 +53,26 @@ export const LiveDictation: React.FC = () => {
   const [manualText, setManualText] = useState('');
   const [isInsertingManual, setIsInsertingManual] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [testFeedback, setTestFeedback] = useState<string | null>(null);
+  const [testFeedback, setTestFeedback] = useState<{ ok: boolean; message: string } | null>(null);
   const [audioDevices, setAudioDevices] = useState<AudioDeviceInfo[]>([]);
   const [activeWindow, setActiveWindow] = useState<ForegroundWindowInfo | null>(targetApp);
 
   const countdownTimerRef = useRef<number | null>(null);
   const lastAppendedRef = useRef<string>('');
 
-  // Load available audio input microphones on mount
+  // Load available audio input microphones on mount and refresh target window on focus
   useEffect(() => {
     api.getAudioDevices().then(setAudioDevices).catch(() => {});
     api.getForegroundWindow().then(setActiveWindow).catch(() => {});
+    const onFocus = () => {
+      api.getForegroundWindow().then((fg) => {
+        if (fg && !fg.process_name.toLowerCase().includes('amiyo')) {
+          setActiveWindow(fg);
+        }
+      }).catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, []);
 
   // Sync target app changes
@@ -103,16 +112,20 @@ export const LiveDictation: React.FC = () => {
 
   const copyToClipboard = async (text: string, type: 'raw' | 'clean' | 'scratch') => {
     if (!text) return;
-    await navigator.clipboard.writeText(text);
-    if (type === 'clean') {
-      setCopiedClean(true);
-      setTimeout(() => setCopiedClean(false), 1500);
-    } else if (type === 'raw') {
-      setCopiedRaw(true);
-      setTimeout(() => setCopiedRaw(false), 1500);
-    } else {
-      setCopiedScratch(true);
-      setTimeout(() => setCopiedScratch(false), 1500);
+    try {
+      await navigator.clipboard.writeText(text);
+      if (type === 'clean') {
+        setCopiedClean(true);
+        setTimeout(() => setCopiedClean(false), 1500);
+      } else if (type === 'raw') {
+        setCopiedRaw(true);
+        setTimeout(() => setCopiedRaw(false), 1500);
+      } else {
+        setCopiedScratch(true);
+        setTimeout(() => setCopiedScratch(false), 1500);
+      }
+    } catch (e) {
+      console.error('Clipboard write failed', e);
     }
   };
 
@@ -131,9 +144,9 @@ export const LiveDictation: React.FC = () => {
     setTestFeedback(null);
     try {
       await api.testInsertText(textToInsert, settings.use_clipboard === 'true');
-      setTestFeedback('Text inserted successfully at active cursor!');
+      setTestFeedback({ ok: true, message: 'Text inserted successfully at active cursor!' });
     } catch (e: any) {
-      setTestFeedback(`Insertion note: ${e?.message || 'Focus external target application'}`);
+      setTestFeedback({ ok: false, message: `Insertion failed: ${e?.message || String(e) || 'Focus external target application'}` });
     } finally {
       setIsInsertingManual(false);
     }
@@ -161,9 +174,9 @@ export const LiveDictation: React.FC = () => {
         setCountdown(null);
         try {
           await api.testInsertText(textToInsert, settings.use_clipboard === 'true');
-          setTestFeedback('Successfully injected into target window!');
+          setTestFeedback({ ok: true, message: 'Successfully injected into target window!' });
         } catch (e: any) {
-          setTestFeedback(`Injection note: ${e?.message || 'Focus active external window'}`);
+          setTestFeedback({ ok: false, message: `Injection failed: ${e?.message || String(e) || 'Focus active external window'}` });
         }
       }
     }, 1000);
@@ -274,6 +287,14 @@ export const LiveDictation: React.FC = () => {
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => api.getAudioDevices().then(setAudioDevices).catch(() => {})}
+              className="text-slate-400 hover:text-cyan-400 transition-colors cursor-pointer"
+              title="Refresh audio devices"
+            >
+              <RefreshCw className="w-3 h-3" />
+            </button>
           </div>
         </div>
 
@@ -343,7 +364,7 @@ export const LiveDictation: React.FC = () => {
           {state === 'completed' && (
             <span className="px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold flex items-center gap-1.5">
               <Check className="w-3.5 h-3.5" />
-              DICTATION INSERTED SUCCESSFULLY
+              {cleanedText ? 'DICTATION INSERTED SUCCESSFULLY' : 'NO SPEECH DETECTED'}
             </span>
           )}
           {state === 'failed' && (
@@ -546,9 +567,19 @@ export const LiveDictation: React.FC = () => {
 
         {/* Feedback message banner */}
         {testFeedback && (
-          <div className="flex items-center gap-2 p-2.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30 text-cyan-300 text-xs font-medium">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-            <span>{testFeedback}</span>
+          <div
+            className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-medium ${
+              testFeedback.ok
+                ? 'bg-cyan-950/40 border-cyan-500/30 text-cyan-300'
+                : 'bg-rose-950/40 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            {testFeedback.ok ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+            )}
+            <span>{testFeedback.message}</span>
           </div>
         )}
 

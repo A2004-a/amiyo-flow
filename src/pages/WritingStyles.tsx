@@ -481,6 +481,54 @@ function simulateCleanup(
     [/\bmicrosoft\s+osu\s+system\b/gi, 'Microsoft Office system'],
     [/\bmicrosoft\s+osu\b/gi, 'Microsoft Office'],
     [/\bosu\s+system\b/gi, 'Office system'],
+    // Operating System names & phonetic Whisper normalizations
+    [/\bmac\s+os\s+x\b/gi, 'macOS'],
+    [/\b(?:mac|mack)\s+o\s*\.?\s*s\b/gi, 'macOS'],
+    [/\b(?:mac|mack)\s+os\b/gi, 'macOS'],
+    [/\bmacos\b/gi, 'macOS'],
+    [/\b(?:eye|i)\s+o\s+s\b/gi, 'iOS'],
+    [/\b(?:eye|i)\s+os\b/gi, 'iOS'],
+    [/\bios\b/gi, 'iOS'],
+    [/\bi?\s*pad\s+os\b/gi, 'iPadOS'],
+    [/\bipados\b/gi, 'iPadOS'],
+    [/\bwatch\s+os\b/gi, 'watchOS'],
+    [/\bwatchos\b/gi, 'watchOS'],
+    [/\btv\s+os\b/gi, 'tvOS'],
+    [/\btvos\b/gi, 'tvOS'],
+    [/\bvision\s+os\b/gi, 'visionOS'],
+    [/\bvisionos\b/gi, 'visionOS'],
+    [/\bchrome\s+o\s*\.?\s*s\b/gi, 'ChromeOS'],
+    [/\bchrome\s+os\b/gi, 'ChromeOS'],
+    [/\bchromeos\b/gi, 'ChromeOS'],
+    [/\bwindows?\s+(?:eleven|11)\b/gi, 'Windows 11'],
+    [/\bwindows?\s+(?:ten|10)\b/gi, 'Windows 10'],
+    [/\bwindows?\s+(?:seven|7)\b/gi, 'Windows 7'],
+    [/\b(?:microsoft|ms)\s+windows\b/gi, 'Microsoft Windows'],
+    [/\bms[\s-]+dos\b/gi, 'MS-DOS'],
+    [/\braspberry\s+pi\s+os\b/gi, 'Raspberry Pi OS'],
+    [/\b(?:you|oo)?\s*b[ua]ntu\b/gi, 'Ubuntu'],
+    [/\bubuntu\b/gi, 'Ubuntu'],
+    [/\bli\s*nux\b/gi, 'Linux'],
+    [/\barch\s+linux\b/gi, 'Arch Linux'],
+    [/\bkali\s+linux\b/gi, 'Kali Linux'],
+    [/\blinux\s+mint\b/gi, 'Linux Mint'],
+    [/\balpine\s+linux\b/gi, 'Alpine Linux'],
+    [/\brocky\s+linux\b/gi, 'Rocky Linux'],
+    [/\balma\s*linux\b/gi, 'AlmaLinux'],
+    [/\bred\s*hat\b/gi, 'Red Hat'],
+    [/\brhel\b/gi, 'RHEL'],
+    [/\bcent\s*os\b/gi, 'CentOS'],
+    [/\bdebian\b/gi, 'Debian'],
+    [/\bfedora\b/gi, 'Fedora'],
+    [/\bandroid\b/gi, 'Android'],
+    [/\bfree\s*bsd\b/gi, 'FreeBSD'],
+    [/\bopen\s*bsd\b/gi, 'OpenBSD'],
+    [/\bnet\s*bsd\b/gi, 'NetBSD'],
+    [/\bnix\s*os\b/gi, 'NixOS'],
+    [/\bsteam\s*os\b/gi, 'SteamOS'],
+    [/\bpop!?_?\s*os\b/gi, 'Pop!_OS'],
+    [/\bsolaris\b/gi, 'Solaris'],
+    [/\bwsl\b/gi, 'WSL'],
     [/\btake\s+claude\b/gi, 'Hey Claude'],
     [/\bomi\s*hey\s+claude\b/gi, 'Hey Claude'],
     [/\bomi\s*claude\b/gi, 'Claude'],
@@ -499,18 +547,18 @@ function simulateCleanup(
   if (removeCorrections) {
     for (let iter = 0; iter < 5; iter++) {
       const clauseMatch = text.match(
-        /(?:^|[.!?\n]\s*)(?:.+?)[,\s]+(wait let me start over|let me start over|start over|scratch all that|actually what I meant was|correction please|I mean to say|no no wait|no no no|no no|no wait|scratch that last word|scratch that|sorry scratch that|sorry I meant|actually no|wait no|no sorry|sorry no|oops I meant|or rather|rather|make that|whoops|my bad|wait let me rephrase|replace that with|cancel that|disregard that|correction|let me rephrase|strike that|I mean)[,\s]+(.+)/i
+        /\b(wait let me start over|let me start over|start over|scratch all that|scratch the last sentence|cancel that|actually what I meant was|actually scratch that|sorry scratch that|correction please|correction|I meant to say|I mean to say|no no wait|no no no|no no|no wait make it|no make that|wait make that|no wait|scratch that last word|scratch that|sorry I meant|actually no|wait no|no sorry|sorry no|oops I meant|whoops|oops|my bad|or rather|rather|let me rephrase|wait let me rephrase|let me change that to|replace that with|strike that|disregard that|I mean)[,\s]+(.+)/i
       );
-      if (clauseMatch && clauseMatch[2]) {
+      if (clauseMatch && clauseMatch[2] && clauseMatch.index !== undefined) {
         const trigger = (clauseMatch[1] || '').toLowerCase();
         const repl = clauseMatch[2].trim();
-        const matchIndex = clauseMatch.index ?? 0;
-        const before = text.slice(0, matchIndex).trim();
+        const before = text.slice(0, clauseMatch.index).trim();
 
         const isFullRestart = trigger.includes("start over")
           || trigger.includes("scratch all that")
           || trigger.includes("delete all that")
-          || trigger.includes("clear that");
+          || trigger.includes("clear that")
+          || trigger.includes("cancel that");
 
         if (isFullRestart) {
           text = repl;
@@ -519,7 +567,19 @@ function simulateCleanup(
           if (pivotResolved) {
             text = pivotResolved;
           } else {
-            text = repl;
+            const beforeWords = before ? before.split(/\s+/) : [];
+            const replWords = repl.split(/\s+/);
+            if (beforeWords.length >= 2 && replWords.length > 0) {
+              const sharesStart = beforeWords[0].toLowerCase() === replWords[0].toLowerCase();
+              if (!sharesStart) {
+                const prefix = beforeWords.slice(0, -1).join(' ');
+                text = `${prefix} ${repl}`;
+              } else {
+                text = repl;
+              }
+            } else {
+              text = repl;
+            }
           }
         }
       } else {
@@ -848,7 +908,7 @@ function simulateCleanup(
       [/\bmicrosoft\s+office\b/gi, "Microsoft Office"],
       [/\bwindows\s+11\b/gi, "Windows 11"],
       [/\ba\s+operating\s+system\b/gi, "an operating system"],
-      [/\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|ai\s+agent|ai)\b/gi, "an $1"],
+      [/\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ios|ipados|ubuntu|android|arch\s+linux|alpine\s+linux|openbsd|ai\s+agent|ai)\b/gi, "an $1"],
       [/\bby\s+windows\s+11\b/gi, "for Windows 11"],
       [/\bby\s+windows\b/gi, "for Windows"],
       // Developer & Tech Homophones
@@ -908,7 +968,25 @@ function simulateCleanup(
       [/\btauri\b/gi, "Tauri"],
       [/\brea\b/gi, "REA"],
       [/\bwindows\b/gi, "Windows"],
+      [/\b(?:mac|mack)\s+os(?:\s+x)?\b/gi, "macOS"],
       [/\bmacos\b/gi, "macOS"],
+      [/\b(?:eye|i)\s+os\b/gi, "iOS"],
+      [/\bios\b/gi, "iOS"],
+      [/\bi?\s*pad\s+os\b/gi, "iPadOS"],
+      [/\bipados\b/gi, "iPadOS"],
+      [/\bwatchos\b/gi, "watchOS"],
+      [/\btvos\b/gi, "tvOS"],
+      [/\bvisionos\b/gi, "visionOS"],
+      [/\bchrome\s*os\b/gi, "ChromeOS"],
+      [/\bcentos\b/gi, "CentOS"],
+      [/\bdebian\b/gi, "Debian"],
+      [/\bfedora\b/gi, "Fedora"],
+      [/\bandroid\b/gi, "Android"],
+      [/\bfreebsd\b/gi, "FreeBSD"],
+      [/\bopenbsd\b/gi, "OpenBSD"],
+      [/\bnetbsd\b/gi, "NetBSD"],
+      [/\bnixos\b/gi, "NixOS"],
+      [/\bwsl\b/gi, "WSL"],
       [/\bpr\b/gi, "PR"],
       [/\bprs\b/gi, "PRs"],
       [/\bmr\b/gi, "MR"],
@@ -1121,7 +1199,7 @@ function simulateCleanup(
 }
 
 export const WritingStyles: React.FC = () => {
-  const { settings, updateSetting } = useSettingsStore();
+  const { settings, updateSetting, updateSettings } = useSettingsStore();
 
   const [simulatorInput, setSimulatorInput] = useState(
     'um hello nu we can we can deploy the build basically no wait let us test first period'
@@ -1630,8 +1708,10 @@ export const WritingStyles: React.FC = () => {
               value={settings.silence_cutoff_ms || '2500'}
               onChange={(e) => {
                 const val = e.target.value;
-                updateSetting('silence_cutoff_ms', val);
-                updateSetting('vad_auto_stop', val === '0' ? 'false' : 'true');
+                updateSettings({
+                  silence_cutoff_ms: val,
+                  vad_auto_stop: val === '0' ? 'false' : 'true',
+                });
               }}
               className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-cyan-300 font-medium focus:outline-none"
             >

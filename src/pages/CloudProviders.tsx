@@ -29,6 +29,7 @@ export const CloudProviders: React.FC = () => {
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({});
   const [showKeyMap, setShowKeyMap] = useState<Record<string, boolean>>({});
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   useEffect(() => {
     loadProviders();
@@ -36,20 +37,31 @@ export const CloudProviders: React.FC = () => {
 
   const loadProviders = async () => {
     try {
-      const list = await api.listCloudProviders();
+      const [list, savedSettings] = await Promise.all([
+        api.listCloudProviders(),
+        api.getSettings(),
+      ]);
       setProviders(list);
 
       const statusMap: Record<string, boolean> = {};
       const modelMap: Record<string, string> = {};
+      const endpointMap: Record<string, string> = {};
 
       for (const p of list) {
         statusMap[p.id] = await api.hasCloudApiKey(p.id);
-        const savedModel = localStorage.getItem(`amiyo_provider_model_${p.id}`);
+        const savedModel =
+          savedSettings[`cloud_model_${p.id}`] ||
+          localStorage.getItem(`amiyo_provider_model_${p.id}`);
         modelMap[p.id] = savedModel || p.default_model;
+        const savedEndpoint = savedSettings[`cloud_endpoint_${p.id}`];
+        if (savedEndpoint) {
+          endpointMap[p.id] = savedEndpoint;
+        }
       }
 
       setKeyStatus(statusMap);
       setSelectedModels(modelMap);
+      setCustomEndpoints(endpointMap);
     } catch (e) {
       console.error('Failed to load cloud providers', e);
     }
@@ -58,6 +70,7 @@ export const CloudProviders: React.FC = () => {
   const handleSelectModel = (providerId: string, modelName: string) => {
     setSelectedModels((prev) => ({ ...prev, [providerId]: modelName }));
     localStorage.setItem(`amiyo_provider_model_${providerId}`, modelName);
+    api.saveSettings({ [`cloud_model_${providerId}`]: modelName }).catch(() => {});
     showBanner(`Model set to "${modelName}" for ${providerId.toUpperCase()}`);
   };
 
@@ -71,17 +84,20 @@ export const CloudProviders: React.FC = () => {
     const key = inputKeys[providerId];
     if (!key || key.trim().length === 0) return;
 
+    setErrorBanner(null);
     try {
       await api.setCloudApiKey(providerId, key.trim());
       setKeyStatus((prev) => ({ ...prev, [providerId]: true }));
       setInputKeys((prev) => ({ ...prev, [providerId]: '' }));
       showBanner(`API Key securely saved to OS Keychain for ${providerId.toUpperCase()}`);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to save key', e);
+      setErrorBanner(e?.message || String(e) || 'Failed to save API key to OS Keychain.');
     }
   };
 
   const handleDeleteKey = async (providerId: string) => {
+    setErrorBanner(null);
     try {
       await api.deleteCloudApiKey(providerId);
       setKeyStatus((prev) => ({ ...prev, [providerId]: false }));
@@ -91,15 +107,19 @@ export const CloudProviders: React.FC = () => {
         return next;
       });
       showBanner(`API Key deleted from OS Keychain for ${providerId.toUpperCase()}`);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to delete key', e);
+      setErrorBanner(e?.message || String(e) || 'Failed to delete API key from OS Keychain.');
     }
   };
 
   const handleTestConnection = async (providerId: string) => {
     setTestingId(providerId);
     try {
-      const endpoint = customEndpoints[providerId];
+      const endpoint = customEndpoints[providerId]?.trim();
+      if (endpoint) {
+        await api.saveSettings({ [`cloud_endpoint_${providerId}`]: endpoint }).catch(() => {});
+      }
       const model = selectedModels[providerId];
       const result = await api.testCloudProvider(providerId, model, endpoint);
       setTestResults((prev) => ({
@@ -138,12 +158,20 @@ export const CloudProviders: React.FC = () => {
           </p>
         </div>
 
-        {successBanner && (
-          <div className="flex items-center gap-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3.5 py-1.5 rounded-lg text-xs font-medium animate-in fade-in duration-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            {successBanner}
-          </div>
-        )}
+        <div className="flex items-center gap-2">
+          {errorBanner && (
+            <div className="flex items-center gap-2 bg-rose-500/20 text-rose-300 border border-rose-500/30 px-3.5 py-1.5 rounded-lg text-xs font-medium">
+              <XCircle className="w-4 h-4 text-rose-400" />
+              {errorBanner}
+            </div>
+          )}
+          {successBanner && (
+            <div className="flex items-center gap-2 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-3.5 py-1.5 rounded-lg text-xs font-medium animate-in fade-in duration-200">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              {successBanner}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Security Banner */}
@@ -301,9 +329,13 @@ export const CloudProviders: React.FC = () => {
                       type="text"
                       placeholder="http://localhost:1234/v1/chat/completions"
                       value={customEndpoints[p.id] || ''}
-                      onChange={(e) =>
-                        setCustomEndpoints((prev) => ({ ...prev, [p.id]: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomEndpoints((prev) => ({ ...prev, [p.id]: val }));
+                      }}
+                      onBlur={(e) => {
+                        api.saveSettings({ [`cloud_endpoint_${p.id}`]: e.target.value.trim() }).catch(() => {});
+                      }}
                       className="w-full text-xs px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
                     />
                   </div>

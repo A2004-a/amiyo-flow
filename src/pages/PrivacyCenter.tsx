@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/tauri';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 import { NetworkAuditEvent } from '../types';
 
 export const PrivacyCenter: React.FC = () => {
@@ -49,18 +50,20 @@ export const PrivacyCenter: React.FC = () => {
   };
 
   const handleExportAudit = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(events, null, 2));
+    const blob = new Blob([JSON.stringify(events, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('href', url);
     downloadAnchor.setAttribute('download', `amiyo-flow-network-audit-${new Date().toISOString().slice(0, 10)}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    URL.revokeObjectURL(url);
   };
 
   const handlePurgeAllData = async () => {
     try {
-      await api.clearAllHistory();
+      await useWorkspaceStore.getState().clearAllHistory();
       await api.clearNetworkAuditEvents();
       setEvents([]);
       setPurgeConfirm(false);

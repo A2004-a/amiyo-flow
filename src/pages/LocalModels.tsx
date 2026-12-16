@@ -20,7 +20,7 @@ import { useSettingsStore } from '../stores/useSettingsStore';
 import { LocalSpeechModelInfo, LocalLlmModelInfo, OfflineSystemStatus } from '../types';
 
 export const LocalModels: React.FC = () => {
-  const { settings, updateSetting } = useSettingsStore();
+  const { settings, updateSetting, updateSettings } = useSettingsStore();
   const [speechModels, setSpeechModels] = useState<LocalSpeechModelInfo[]>([]);
   const [llmModels, setLlmModels] = useState<LocalLlmModelInfo[]>([]);
   const [sysStatus, setSysStatus] = useState<OfflineSystemStatus | null>(null);
@@ -34,12 +34,17 @@ export const LocalModels: React.FC = () => {
 
   // Benchmark Runner state
   const [isBenchmarking, setIsBenchmarking] = useState(false);
+  const [customModelPath, setCustomModelPath] = useState(settings.custom_stt_path || '');
   const [benchmarkResult, setBenchmarkResult] = useState<{
     latencyMs: number;
-    wpm: number;
+    wordsPerSec: number;
     testedModel: string;
-    throughputTokensPerSec: number;
+    iterations: number;
   } | null>(null);
+
+  useEffect(() => {
+    setCustomModelPath(settings.custom_stt_path || '');
+  }, [settings.custom_stt_path]);
 
   useEffect(() => {
     loadModels();
@@ -93,26 +98,43 @@ export const LocalModels: React.FC = () => {
     setTimeout(() => setSavedBanner(false), 2500);
   };
 
-  // Run hardware inference benchmark
+  // Run real local AI text pipeline latency benchmark
   const handleRunBenchmark = async () => {
     setIsBenchmarking(true);
     setBenchmarkResult(null);
+    const sample = 'um basically we need to deploy the new rust and typescript build friday no wait monday period';
+    const iterations = 5;
     const start = performance.now();
     try {
-      // Simulate/execute local test transcript insertion
-      await api.transcribeAndClean('Testing local AVX2 whisper.cpp model latency and hardware throughput benchmark', 'Casual', 'general');
-      const elapsed = Math.round(performance.now() - start);
-      const activeModel = speechModels.find((m) => m.id === settings.local_stt_model)?.name || settings.local_stt_model;
+      let lastOut = '';
+      for (let i = 0; i < iterations; i++) {
+        lastOut = await api.transcribeAndClean(sample, settings.style || 'Casual', 'general');
+      }
+      const totalElapsed = performance.now() - start;
+      const avgMs = Math.max(1, Math.round(totalElapsed / iterations));
+      const wordCount = lastOut.trim().split(/\s+/).filter(Boolean).length || 10;
+      const activeModel = llmModels.find((m) => m.id === settings.local_llm_model)?.name || settings.local_llm_model;
       setBenchmarkResult({
-        latencyMs: Math.max(elapsed, 45),
-        wpm: 280,
+        latencyMs: avgMs,
+        wordsPerSec: Math.round((wordCount * 1000) / Math.max(totalElapsed / iterations, 0.5)),
         testedModel: activeModel,
-        throughputTokensPerSec: Math.round(1000 / Math.max(elapsed / 15, 1)),
+        iterations,
       });
     } catch (err) {
       console.error('Benchmark failed', err);
     } finally {
       setIsBenchmarking(false);
+    }
+  };
+
+  const handleSaveCustomPath = async () => {
+    setDownloadError(null);
+    try {
+      await updateSetting('custom_stt_path', customModelPath.trim());
+      await loadModels();
+      triggerSaved();
+    } catch (err: any) {
+      setDownloadError(err?.message || String(err));
     }
   };
 
@@ -188,14 +210,36 @@ export const LocalModels: React.FC = () => {
       </div>
 
       {/* 100% Offline Resilience Banner */}
-      <div className="p-4 rounded-xl border border-emerald-500/30 bg-emerald-950/20 backdrop-blur-md flex items-start gap-3.5">
-        <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
+      <div
+        className={`p-4 rounded-xl border backdrop-blur-md flex items-start gap-3.5 ${
+          sysStatus && !sysStatus.is_offline_ready
+            ? 'border-amber-500/30 bg-amber-950/20'
+            : 'border-emerald-500/30 bg-emerald-950/20'
+        }`}
+      >
+        <ShieldCheck
+          className={`w-6 h-6 shrink-0 mt-0.5 ${
+            sysStatus && !sysStatus.is_offline_ready ? 'text-amber-400' : 'text-emerald-400'
+          }`}
+        />
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-emerald-300">100% On-Device Processing Guaranteed</span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-              OFFLINE READY
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className={`text-sm font-semibold ${
+                sysStatus && !sysStatus.is_offline_ready ? 'text-amber-300' : 'text-emerald-300'
+              }`}
+            >
+              100% On-Device Processing Guaranteed
             </span>
+            {sysStatus && !sysStatus.is_offline_ready ? (
+              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                SETUP REQUIRED (Install Runtime / Download Model)
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                OFFLINE READY
+              </span>
+            )}
             <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               0 CLOUD API CALLS
             </span>
@@ -584,21 +628,21 @@ export const LocalModels: React.FC = () => {
         {benchmarkResult && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 animate-in fade-in duration-200">
             <div className="bg-zinc-950/80 p-3 rounded-lg border border-cyan-500/30 text-center">
-              <span className="text-[10px] font-mono text-zinc-400 block">INFERENCE LATENCY</span>
+              <span className="text-[10px] font-mono text-zinc-400 block">AVG PIPELINE LATENCY</span>
               <span className="text-base font-bold text-cyan-300 font-mono">{benchmarkResult.latencyMs} ms</span>
             </div>
             <div className="bg-zinc-950/80 p-3 rounded-lg border border-emerald-500/30 text-center">
-              <span className="text-[10px] font-mono text-zinc-400 block">TYPING SPEED RATIO</span>
-              <span className="text-base font-bold text-emerald-300 font-mono">~{benchmarkResult.wpm} WPM</span>
+              <span className="text-[10px] font-mono text-zinc-400 block">CLEANING THROUGHPUT</span>
+              <span className="text-base font-bold text-emerald-300 font-mono">{benchmarkResult.wordsPerSec} w/s</span>
             </div>
             <div className="bg-zinc-950/80 p-3 rounded-lg border border-purple-500/30 text-center">
-              <span className="text-[10px] font-mono text-zinc-400 block">THROUGHPUT</span>
-              <span className="text-base font-bold text-purple-300 font-mono">{benchmarkResult.throughputTokensPerSec} tok/sec</span>
+              <span className="text-[10px] font-mono text-zinc-400 block">ACTIVE ENGINE</span>
+              <span className="text-xs font-bold text-purple-300 font-mono truncate block mt-1">{benchmarkResult.testedModel}</span>
             </div>
             <div className="bg-zinc-950/80 p-3 rounded-lg border border-white/10 text-center">
-              <span className="text-[10px] font-mono text-zinc-400 block">STATUS</span>
+              <span className="text-[10px] font-mono text-zinc-400 block">RUNS VERIFIED</span>
               <span className="text-xs font-semibold text-emerald-400 flex items-center justify-center gap-1 mt-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> 100% Offline
+                <CheckCircle2 className="w-3.5 h-3.5" /> {benchmarkResult.iterations}x Offline
               </span>
             </div>
           </div>
@@ -621,10 +665,15 @@ export const LocalModels: React.FC = () => {
               <input
                 type="range"
                 min="1000"
-                max="4000"
+                max="5000"
                 step="100"
                 value={settings.silence_cutoff_ms || '2500'}
-                onChange={(e) => updateSetting('silence_cutoff_ms', e.target.value)}
+                onChange={(e) =>
+                  updateSettings({
+                    silence_cutoff_ms: e.target.value,
+                    vad_auto_stop: e.target.value === '0' ? 'false' : 'true',
+                  })
+                }
                 className="w-full accent-emerald-500 bg-zinc-800"
               />
               <span className="text-xs font-semibold text-emerald-400 shrink-0 w-12 text-right">
@@ -637,24 +686,26 @@ export const LocalModels: React.FC = () => {
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs font-medium text-zinc-300 block">Custom Model Directory</label>
+            <label className="text-xs font-medium text-zinc-300 block">Custom GGML Model File Path (Optional)</label>
             <div className="flex items-center gap-2">
               <input
                 type="text"
-                readOnly
-                value="~/.amiyo-flow/models/"
-                className="w-full bg-zinc-800/60 border border-white/5 rounded-lg px-3 py-1.5 text-xs text-zinc-400 font-mono"
+                value={customModelPath}
+                onChange={(e) => setCustomModelPath(e.target.value)}
+                placeholder="~/.amiyo-flow/models/speech/ggml-base.en.bin"
+                className="w-full bg-zinc-950 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none focus:border-cyan-500 font-mono"
               />
               <button
                 type="button"
-                className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
+                onClick={handleSaveCustomPath}
+                className="px-3 py-1.5 bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                Browse
+                Save Path
               </button>
             </div>
             <p className="text-[11px] text-zinc-500">
-              Drop any standard whisper.cpp GGML or llama.cpp GGUF model files here for instant hardware detection.
+              Default directory: <code className="text-zinc-400">~/.amiyo-flow/models/speech/</code>. Set a custom GGML `.bin` file path or leave blank for automatic detection.
             </p>
           </div>
         </div>

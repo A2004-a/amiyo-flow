@@ -8,6 +8,7 @@ interface SettingsStore {
   isLoading: boolean;
   loadSettings: () => Promise<void>;
   updateSetting: (key: keyof AppSettings, value: string) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   loadDevices: () => Promise<void>;
   selectDevice: (name: string) => Promise<void>;
 }
@@ -28,7 +29,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     continuation_stitching: 'true',
     auto_insert: 'true',
     use_clipboard: 'false',
-    restore_clipboard_delay_ms: '35',
+    restore_clipboard_delay_ms: '350',
     audio_retention: '0',
     theme: 'dark',
     audio_device: 'default',
@@ -62,7 +63,24 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     const current = get().settings;
     const updated = { ...current, [key]: value };
     set({ settings: updated });
-    await api.saveSettings({ [key]: value });
+    try {
+      await api.saveSettings({ [key]: value });
+    } catch (err) {
+      set({ settings: current });
+      throw err;
+    }
+  },
+
+  updateSettings: async (patch) => {
+    const current = get().settings;
+    const updated = { ...current, ...patch };
+    set({ settings: updated });
+    try {
+      await api.saveSettings(patch);
+    } catch (err) {
+      set({ settings: current });
+      throw err;
+    }
   },
 
   loadDevices: async () => {

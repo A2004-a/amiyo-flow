@@ -83,14 +83,14 @@ impl VoiceActivityDetector {
         if self.calibrated_frames < 10 {
             // If the user started speaking immediately upon pressing the hotkey,
             // protect the noise floor from being artificially inflated by vocal energy.
-            let is_early_speech = energy >= 0.008 && (zcr >= 0.008 || energy >= 0.012);
+            let is_early_speech = energy >= 0.002 && (zcr >= 0.006 || energy >= 0.003);
             if is_early_speech {
                 self.accumulated_speech_ms += frame_duration_ms;
                 if self.accumulated_speech_ms >= 200 {
                     self.has_detected_speech = true;
                 }
             } else {
-                let clamped_energy = energy.min(0.005);
+                let clamped_energy = energy.min(0.0015);
                 self.noise_energy_floor = (self.noise_energy_floor * self.calibrated_frames as f32 + clamped_energy)
                     / ((self.calibrated_frames + 1) as f32);
             }
@@ -98,11 +98,11 @@ impl VoiceActivityDetector {
             return (self.has_detected_speech, false);
         }
 
-        let threshold = (self.noise_energy_floor * self.config.energy_threshold_ratio).max(0.0008);
+        let threshold = (self.noise_energy_floor * self.config.energy_threshold_ratio).max(0.0004);
         // Robust voice detection: when speech is already underway, be more forgiving with trailing vocal decrescendo
         // so soft trailing words (e.g. "which features we can") are never prematurely classified as silence.
         let effective_threshold = if self.has_detected_speech {
-            (threshold * 0.75).max(0.0005)
+            (threshold * 0.65).max(0.00025)
         } else {
             threshold
         };

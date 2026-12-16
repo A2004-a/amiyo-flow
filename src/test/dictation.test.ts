@@ -357,4 +357,183 @@ describe('AMIYO FLOW Frontend Store & Pipeline Tests', () => {
     expect(wsContent).toContain('Detects spoken backtrack triggers');
     expect(wsContent).toContain('enforces grammatical articles');
   });
+
+  it('verifies DictationStore StrictMode listener re-initialization and processing state', () => {
+    const store = useDictationStore.getState();
+    const unlisten1 = store.initListeners();
+    expect(useDictationStore.getState().listenersInitialized).toBe(true);
+    unlisten1();
+    expect(useDictationStore.getState().listenersInitialized).toBe(false);
+
+    const unlisten2 = store.initListeners();
+    expect(useDictationStore.getState().listenersInitialized).toBe(true);
+    unlisten2();
+  });
+
+  it('verifies Analytics uses real history aggregation without hardcoded fake charts', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const analyticsContent = fs.readFileSync(path.resolve(__dirname, '../pages/Analytics.tsx'), 'utf-8');
+
+    expect(analyticsContent).not.toContain('[340, 520, 810, 430, 950, 240');
+    expect(analyticsContent).toContain('dayBuckets');
+    expect(analyticsContent).toContain('efficiencyBoostPct');
+  });
+
+  it('verifies MeetingAssistant pause/resume wiring, HTML escaping, and no fake fallback transcript', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const maContent = fs.readFileSync(path.resolve(__dirname, '../pages/MeetingAssistant.tsx'), 'utf-8');
+
+    expect(maContent).toContain('await api.pauseRecording()');
+    expect(maContent).toContain('await api.resumeRecording()');
+    expect(maContent).toContain('escapeHtml');
+    expect(maContent).not.toContain('Team reviewed operational status, aligned on key milestones');
+  });
+
+  it('verifies Settings and LocalModels expose all models, clipboard delay control, and path saver', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const settingsContent = fs.readFileSync(path.resolve(__dirname, '../pages/Settings.tsx'), 'utf-8');
+    const localModelsContent = fs.readFileSync(path.resolve(__dirname, '../pages/LocalModels.tsx'), 'utf-8');
+
+    expect(settingsContent).toContain('distil-large-v3');
+    expect(settingsContent).toContain('large-v3-turbo');
+    expect(settingsContent).toContain('restore_clipboard_delay_ms');
+    expect(settingsContent).toContain('clean_sentences');
+    expect(localModelsContent).toContain('handleSaveCustomPath');
+    expect(localModelsContent).not.toContain('wpm: 280');
+  });
+
+  it('verifies offline HTML (no external font requests), AiRouter default selectors, and workspace upsert deduplication', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const htmlContent = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf-8');
+    const routerContent = fs.readFileSync(path.resolve(__dirname, '../pages/AiRouter.tsx'), 'utf-8');
+    const wsContent = fs.readFileSync(path.resolve(__dirname, '../pages/WritingStyles.tsx'), 'utf-8');
+
+    expect(htmlContent).not.toContain('fonts.googleapis.com');
+    expect(routerContent).toContain('default_local_model');
+    expect(routerContent).toContain('default_cloud_provider');
+    expect(routerContent).toContain('default_cloud_model');
+    expect(wsContent).not.toContain('(?:^|[.!?\n]\\s*)(?:.+?)[,\\s]+(wait let me start over');
+
+    // Verify duplicate dictionary/snippet updates do not duplicate items in workspace store
+    await useWorkspaceStore.getState().loadDictionary();
+    const beforeLen = useWorkspaceStore.getState().dictionary.length;
+    await useWorkspaceStore.getState().addDictionaryWord('Amiyo', 'Amiyo', 'Names');
+    await useWorkspaceStore.getState().addDictionaryWord('Amiyo', 'Amiyo Garai', 'Names');
+    const afterLen = useWorkspaceStore.getState().dictionary.length;
+    expect(afterLen).toBeLessThanOrEqual(beforeLen + 1);
+  });
+
+  it('verifies PillWidget drag stopPropagation, Dashboard/LiveDictation error banners, and Settings error feedback', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const pillContent = fs.readFileSync(path.resolve(__dirname, '../components/layout/PillWidget.tsx'), 'utf-8');
+    const dashContent = fs.readFileSync(path.resolve(__dirname, '../pages/Dashboard.tsx'), 'utf-8');
+    const liveContent = fs.readFileSync(path.resolve(__dirname, '../pages/LiveDictation.tsx'), 'utf-8');
+    const settingsContent = fs.readFileSync(path.resolve(__dirname, '../pages/Settings.tsx'), 'utf-8');
+
+    expect(pillContent).toContain('e.stopPropagation()');
+    expect(pillContent).toContain('No speech');
+    expect(dashContent).toContain('testResult.ok');
+    expect(liveContent).toContain('testFeedback.ok');
+    expect(liveContent).toContain('NO SPEECH DETECTED');
+    expect(settingsContent).toContain('hotkeyError');
+    expect(settingsContent).toContain('Refresh Devices');
+  });
+
+  it('verifies end-to-end store dictation lifecycle, atomic settings update & rollback, and page sync fixes', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    // 1. Default clipboard restore delay consistency
+    expect(useSettingsStore.getState().settings.restore_clipboard_delay_ms).toBe('350');
+
+    // 2. Atomic multi-key settings update & rollback on API failure
+    await useSettingsStore.getState().updateSettings({
+      vad_auto_stop: 'false',
+      silence_cutoff_ms: '0',
+    });
+    expect(useSettingsStore.getState().settings.vad_auto_stop).toBe('false');
+    expect(useSettingsStore.getState().settings.silence_cutoff_ms).toBe('0');
+
+    const origSave = api.saveSettings;
+    api.saveSettings = async () => {
+      throw new Error('simulated IPC error');
+    };
+    await expect(
+      useSettingsStore.getState().updateSettings({ vad_auto_stop: 'true', silence_cutoff_ms: '5000' })
+    ).rejects.toThrow('simulated IPC error');
+    // Must roll back cleanly
+    expect(useSettingsStore.getState().settings.vad_auto_stop).toBe('false');
+    expect(useSettingsStore.getState().settings.silence_cutoff_ms).toBe('0');
+    api.saveSettings = origSave;
+
+    // 3. DictationStore start -> pause -> resume -> stop workflow
+    await useDictationStore.getState().startRecording();
+    expect(useDictationStore.getState().state).toBe('recording');
+    await useDictationStore.getState().pauseRecording();
+    expect(useDictationStore.getState().state).toBe('paused');
+    await useDictationStore.getState().resumeRecording();
+    expect(useDictationStore.getState().state).toBe('recording');
+    await useDictationStore.getState().stopRecording();
+    expect(useDictationStore.getState().state).toBe('completed');
+    expect(useDictationStore.getState().cleanedText.length).toBeGreaterThan(0);
+
+    // 4. Auto-reset timer preserves cleanedText for Live Studio inspection while resetting state to idle
+    await new Promise((r) => setTimeout(r, 1950));
+    expect(useDictationStore.getState().state).toBe('idle');
+    expect(useDictationStore.getState().cleanedText.length).toBeGreaterThan(0);
+
+    // 5. Verify page synchronization improvements
+    const localModels = fs.readFileSync(path.resolve(__dirname, '../pages/LocalModels.tsx'), 'utf-8');
+    const meetingAssistant = fs.readFileSync(path.resolve(__dirname, '../pages/MeetingAssistant.tsx'), 'utf-8');
+    const privacyCenter = fs.readFileSync(path.resolve(__dirname, '../pages/PrivacyCenter.tsx'), 'utf-8');
+    const aiRouter = fs.readFileSync(path.resolve(__dirname, '../pages/AiRouter.tsx'), 'utf-8');
+
+    expect(localModels).toContain('SETUP REQUIRED');
+    expect(localModels).toContain('max="5000"');
+    expect(meetingAssistant).toContain('isRecordingRef');
+    expect(privacyCenter).toContain('useWorkspaceStore.getState().clearAllHistory()');
+    expect(aiRouter).toContain('providerModels');
+  });
+
+  it('verifies fast startup optimizations, loadAll coalescing, and OS name auto-fixing', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    // 1. Concurrent loadAll calls should coalesce into a single promise and set hasLoaded
+    const p1 = useWorkspaceStore.getState().loadAll();
+    const p2 = useWorkspaceStore.getState().loadAll();
+    expect(p1).toBe(p2);
+    await p1;
+    expect(useWorkspaceStore.getState().hasLoaded).toBe(true);
+
+    // 2. Verify App lazy-loading & pill window load isolation
+    const appContent = fs.readFileSync(path.resolve(__dirname, '../App.tsx'), 'utf-8');
+    expect(appContent).toContain('detectPillWindow');
+    expect(appContent).toContain('if (!isPillWindow)');
+    expect(appContent).toContain('Suspense');
+    expect(appContent).toContain('lazy(');
+
+    // 3. Verify backend startup caching & OS name normalization rules exist in WritingStyles & Rust AI
+    const wsContent = fs.readFileSync(path.resolve(__dirname, '../pages/WritingStyles.tsx'), 'utf-8');
+    expect(wsContent).toContain('macOS');
+    expect(wsContent).toContain('iOS');
+    expect(wsContent).toContain('iPadOS');
+    expect(wsContent).toContain('ChromeOS');
+    expect(wsContent).toContain('Windows 11');
+    expect(wsContent).toContain('Ubuntu');
+    expect(wsContent).toContain('Android');
+
+    const sttRs = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/stt/mod.rs'), 'utf-8');
+    expect(sttRs).toContain('RUNTIME_CACHE_TTL_SECS');
+    expect(sttRs).toContain('resolve_in_path');
+
+    const dbRs = fs.readFileSync(path.resolve(__dirname, '../../src-tauri/src/db/mod.rs'), 'utf-8');
+    expect(dbRs).toContain('seed_version');
+    expect(dbRs).toContain('conn.transaction()');
+  });
 });

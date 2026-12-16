@@ -45,7 +45,7 @@ impl Default for AiRouterConfig {
     fn default() -> Self {
         let mut rules = HashMap::new();
         rules.insert(
-            "grammar".to_string(),
+            "dictation".to_string(),
             TaskRoutingRule {
                 engine_type: "local".to_string(),
                 provider_id: "ollama".to_string(),
@@ -115,12 +115,38 @@ impl AiRouter {
 
             AiOperatingMode::Hybrid => {
                 let clean_task = task_type.trim().to_lowercase();
-                if let Some(rule) = config.task_rules.get(&clean_task) {
-                    let is_local = rule.engine_type == "local";
+                let matched_rule = config.task_rules.get(&clean_task).or_else(|| {
+                    const DICTATION_STYLES: &[&str] = &[
+                        "professional", "business", "casual", "general", "grammar",
+                        "email", "bullet points", "list", "ai prompt", "raw",
+                    ];
+                    if DICTATION_STYLES.contains(&clean_task.as_str()) {
+                        config
+                            .task_rules
+                            .get("dictation")
+                            .or_else(|| config.task_rules.get("grammar"))
+                    } else {
+                        None
+                    }
+                });
+
+                if let Some(rule) = matched_rule {
+                    let is_local = rule.engine_type.eq_ignore_ascii_case("local")
+                        || rule.provider_id.eq_ignore_ascii_case("heuristic");
+                    let resolved_provider = if rule.provider_id.eq_ignore_ascii_case("heuristic") {
+                        "ollama".to_string()
+                    } else {
+                        rule.provider_id.clone()
+                    };
+                    let resolved_model = if rule.provider_id.eq_ignore_ascii_case("heuristic") {
+                        "heuristic-rule-engine".to_string()
+                    } else {
+                        rule.model.clone()
+                    };
                     RouteDecision {
-                        engine_type: rule.engine_type.clone(),
-                        provider_id: rule.provider_id.clone(),
-                        model: rule.model.clone(),
+                        engine_type: if is_local { "local".to_string() } else { "cloud".to_string() },
+                        provider_id: resolved_provider,
+                        model: resolved_model,
                         is_local,
                         reason: format!("User-defined task rule for '{}'", task_type),
                     }

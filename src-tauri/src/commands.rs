@@ -32,8 +32,11 @@ pub struct DictationResult {
 }
 
 #[tauri::command]
-pub fn get_audio_devices(state: State<'_, AppState>) -> Vec<audio::AudioDeviceInfo> {
-    state.audio.list_devices()
+pub async fn get_audio_devices(state: State<'_, AppState>) -> Result<Vec<audio::AudioDeviceInfo>, String> {
+    let audio = state.audio.clone();
+    tokio::task::spawn_blocking(move || audio.list_devices())
+        .await
+        .map_err(|e| format!("Failed to enumerate audio devices: {}", e))
 }
 
 #[tauri::command]
@@ -59,8 +62,8 @@ pub fn get_recording_state(state: State<'_, AppState>) -> RecordingStateResponse
         .map(|s| s.elapsed().as_millis() as u64)
         .unwrap_or(0);
 
-    // Auto-recover from stale/zombie recordings (> 10 minutes without completion)
-    if is_rec && duration > 600_000 {
+    // Auto-recover from stale/zombie recordings (> 60 minutes without completion)
+    if is_rec && duration > 3_600_000 {
         state.audio.cancel();
         *state.recording_start.lock() = None;
         is_rec = false;
@@ -86,24 +89,35 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
     }
 
     if let Some(fg) = input::get_foreground_window() {
-        let is_amiyo = fg.process_name.to_lowercase().contains("amiyo") 
-            || fg.title.to_lowercase().contains("amiyo")
-            || fg.title.to_lowercase().contains("pill");
+        let lower_proc = fg.process_name.to_lowercase();
+        let lower_title = fg.title.to_lowercase();
+        let is_pill = lower_title.contains("pill");
+        let is_amiyo = lower_proc.contains("amiyo") || lower_title.contains("amiyo") || is_pill;
 
         if !is_amiyo && fg.hwnd != 0 {
             *state.target_hwnd.lock() = fg.hwnd;
             *state.target_app_name.lock() = fg.process_name;
             *state.target_app_title.lock() = fg.title;
+        } else if is_amiyo && !is_pill {
+            // Recording initiated directly from AMIYO FLOW workspace (e.g., Live Studio / Dashboard):
+            // clear any stale prior external target so we don't hijack focus back to an old window.
+            *state.target_hwnd.lock() = 0;
+            *state.target_app_name.lock() = "AMIYO FLOW".to_string();
+            *state.target_app_title.lock() = fg.title;
         }
     }
     *state.recording_start.lock() = Some(Instant::now());
 
-    // Pre-warm the on-device speech engine in the background while user speaks
-    std::thread::spawn(|| {
-        stt::warmup_engine();
-    });
-
     let settings = state.db.get_all_settings().unwrap_or_default();
+    let stt_model_to_warm = settings
+        .get("local_stt_model")
+        .cloned()
+        .unwrap_or_else(|| "base.en".to_string());
+
+    // Pre-warm the on-device speech engine in the background while user speaks
+    std::thread::spawn(move || {
+        stt::warmup_engine(&stt_model_to_warm);
+    });
     let vad_enabled = settings
         .get("vad_auto_stop")
         .or_else(|| settings.get("vad_enabled"))
@@ -268,10 +282,12 @@ async fn finalize_recording_internal(
     let mut target_title = state.target_app_title.lock().clone();
 
     // Check if user is currently focused on an external application right now (e.g. Claude, Antigravity, etc.)
+    let mut current_fg_is_amiyo = true;
     if let Some(fg) = input::get_foreground_window() {
         let is_amiyo = fg.process_name.to_lowercase().contains("amiyo") 
             || fg.title.to_lowercase().contains("amiyo")
             || fg.title.to_lowercase().contains("pill");
+        current_fg_is_amiyo = is_amiyo;
         if !is_amiyo && fg.hwnd != 0 {
             target_hwnd = fg.hwnd;
             target_app = fg.process_name;
@@ -281,9 +297,9 @@ async fn finalize_recording_internal(
 
     let settings = state.db.get_all_settings().unwrap_or_default();
     let local_stt_model = settings.get("local_stt_model").cloned().unwrap_or_else(|| "base.en".to_string());
-    let _local_llm_model = settings.get("local_llm_model").cloned().unwrap_or_else(|| "heuristic-rule-engine".to_string());
+    let local_llm_model = settings.get("local_llm_model").cloned().unwrap_or_else(|| "heuristic-rule-engine".to_string());
     let custom_stt_path = settings.get("custom_stt_path").cloned();
-    let _custom_llm_path = settings.get("custom_llm_path").cloned();
+    let custom_llm_path = settings.get("custom_llm_path").cloned();
     let style = settings.get("style").cloned().unwrap_or_else(|| "Professional".to_string());
     let language = settings.get("language").cloned().unwrap_or_else(|| "auto".to_string());
     let auto_insert = settings.get("auto_insert").map(|v| v == "true").unwrap_or(true);
@@ -291,7 +307,7 @@ async fn finalize_recording_internal(
     let restore_delay_ms: u64 = settings
         .get("restore_clipboard_delay_ms")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(35);
+        .unwrap_or(350);
 
     let dictionary = state.db.get_dictionary().unwrap_or_default();
     let snippets = state.db.get_snippets().unwrap_or_default();
@@ -312,16 +328,33 @@ async fn finalize_recording_internal(
 
     let dict_prompt = dict_terms.join(", ");
 
-    let router_config = if let Some(json_str) = state.db.get_setting("ai_router_config") {
+    let mut router_config = if let Some(json_str) = state.db.get_setting("ai_router_config") {
         serde_json::from_str::<ai::router::AiRouterConfig>(&json_str).unwrap_or_default()
     } else {
         ai::router::AiRouterConfig::default()
     };
+    if router_config.custom_endpoint.as_deref().unwrap_or("").trim().is_empty() {
+        if let Some(ep) = settings.get("cloud_endpoint_custom") {
+            if !ep.trim().is_empty() {
+                router_config.custom_endpoint = Some(ep.trim().to_string());
+            }
+        }
+    }
 
-    // Check if Cloud/Hybrid mode is enabled and a cloud speech provider is configured
+    // Resolve routing rule before Speech Recognition so Hybrid mode respects local dictation privacy
+    let stt_route = ai::router::AiRouter::resolve_route(&router_config, &style);
+    let allow_cloud_stt = router_config.mode == ai::router::AiOperatingMode::Cloud
+        || (router_config.mode == ai::router::AiOperatingMode::Hybrid && !stt_route.is_local);
+
+    // Check if Cloud/Hybrid mode allows cloud speech transcription and a cloud speech key is configured
     let mut cloud_transcription: Option<String> = None;
-    if router_config.mode != ai::router::AiOperatingMode::Local {
-        let provider_id = if crate::security::CredentialManager::has_key("groq") {
+    if allow_cloud_stt {
+        let preferred = router_config.default_cloud_provider.to_lowercase();
+        let provider_id = if (preferred == "openai" || preferred == "groq")
+            && crate::security::CredentialManager::has_key(&preferred)
+        {
+            preferred.as_str()
+        } else if crate::security::CredentialManager::has_key("groq") {
             "groq"
         } else if crate::security::CredentialManager::has_key("openai") {
             "openai"
@@ -415,7 +448,7 @@ async fn finalize_recording_internal(
         let _ = app_handle.emit("amiyo-style-changed", new_style);
     }
 
-    let cleaned_text = match ai::clean_transcript_routed_full(
+    let mut cleaned_text = match ai::clean_transcript_routed_full(
         &router_config,
         &raw_text,
         &effective_style,
@@ -435,6 +468,23 @@ async fn finalize_recording_internal(
         Err(_) => raw_text.clone(),
     };
 
+    if !effective_style.eq_ignore_ascii_case("raw")
+        && router_config.mode == ai::router::AiOperatingMode::Local
+        && router_config.default_local_model == "heuristic-rule-engine"
+        && local_llm_model != "heuristic-rule-engine"
+    {
+        if let Some(gguf_refined) = ai::refine_with_local_gguf(
+            &local_llm_model,
+            custom_llm_path.as_deref(),
+            &cleaned_text,
+            &effective_style,
+        )
+        .await
+        {
+            cleaned_text = gguf_refined;
+        }
+    }
+
     let word_count = cleaned_text.split_whitespace().count();
 
     let continuation_enabled = settings
@@ -448,8 +498,8 @@ async fn finalize_recording_internal(
     if continuation_enabled && !cleaned_text.is_empty() {
         let mut prev_meta_guard = state.last_dictation_meta.lock();
         if let Some(prev_meta) = prev_meta_guard.as_ref() {
-            // If the user remained in the same application window and paused under 90 seconds
-            if prev_meta.hwnd == target_hwnd && prev_meta.timestamp.elapsed().as_secs() < 90 {
+            // If the user remained in the same external application window and paused under 90 seconds
+            if target_hwnd != 0 && prev_meta.hwnd == target_hwnd && prev_meta.timestamp.elapsed().as_secs() < 90 {
                 let mut stitched = text_to_insert.trim().to_string();
                 let first_word = stitched
                     .split_whitespace()
@@ -517,25 +567,31 @@ async fn finalize_recording_internal(
 
     let mut insertion_error = None;
     if should_insert && auto_insert && !text_to_insert.is_empty() {
-        let _ = app_handle.emit("amiyo-inserting-text", &text_to_insert);
-        if let Err(e) = input::insert_text(target_hwnd, &text_to_insert, use_clipboard, restore_delay_ms) {
-            eprintln!("Direct text insertion error: {}", e);
-            insertion_error = Some(e);
+        if target_hwnd == 0 && current_fg_is_amiyo {
+            // In-app dictation (e.g. Live Studio): return success cleanly without typing OS keystrokes into AMIYO FLOW
+        } else {
+            let _ = app_handle.emit("amiyo-inserting-text", &text_to_insert);
+            if let Err(e) = input::insert_text(target_hwnd, &text_to_insert, use_clipboard, restore_delay_ms) {
+                eprintln!("Direct text insertion error: {}", e);
+                insertion_error = Some(e);
+            }
         }
     }
 
-    let hist_item = HistoryItem {
-        id: uuid::Uuid::new_v4().to_string(),
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        duration_ms: duration_ms as i64,
-        raw_text: raw_text.clone(),
-        cleaned_text: cleaned_text.clone(),
-        target_app: target_app.clone(),
-        word_count: word_count as i64,
-        style: effective_style.clone(),
-        provider: local_stt_model.clone(),
-    };
-    let _ = state.db.add_history(hist_item);
+    if !cleaned_text.trim().is_empty() || !raw_text.trim().is_empty() {
+        let hist_item = HistoryItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            duration_ms: duration_ms as i64,
+            raw_text: raw_text.clone(),
+            cleaned_text: cleaned_text.clone(),
+            target_app: target_app.clone(),
+            word_count: word_count as i64,
+            style: effective_style.clone(),
+            provider: local_stt_model.clone(),
+        };
+        let _ = state.db.add_history(hist_item);
+    }
 
     state.is_processing.store(false, Ordering::SeqCst);
 
@@ -579,9 +635,36 @@ pub async fn stop_recording_only(
 }
 
 #[tauri::command]
-pub fn test_insert_text(text: String, use_clipboard: bool) -> Result<(), String> {
-    let fg = input::get_foreground_window().map(|f| f.hwnd).unwrap_or(0);
-    input::insert_text(fg, &text, use_clipboard, 350)
+pub fn test_insert_text(text: String, use_clipboard: bool, state: State<'_, AppState>) -> Result<(), String> {
+    let fg = input::get_foreground_window();
+    let target_hwnd = if let Some(ref info) = fg {
+        let is_amiyo = info.process_name.to_lowercase().contains("amiyo")
+            || info.title.to_lowercase().contains("amiyo")
+            || info.title.to_lowercase().contains("pill");
+        if is_amiyo {
+            let stored = *state.target_hwnd.lock();
+            if stored != 0 {
+                stored
+            } else {
+                return Err("Focus an external target window (or use Countdown Inject) before injecting text.".to_string());
+            }
+        } else {
+            info.hwnd
+        }
+    } else {
+        let stored = *state.target_hwnd.lock();
+        if stored != 0 {
+            stored
+        } else {
+            return Err("No active external target window detected.".to_string());
+        }
+    };
+    let delay_ms: u64 = state
+        .db
+        .get_setting("restore_clipboard_delay_ms")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(350);
+    input::insert_text(target_hwnd, &text, use_clipboard, delay_ms)
 }
 
 #[tauri::command]
@@ -591,7 +674,7 @@ pub async fn transcribe_and_clean(
     target_app: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let router_config = if let Some(json_str) = state.db.get_setting("ai_router_config") {
+    let mut router_config = if let Some(json_str) = state.db.get_setting("ai_router_config") {
         serde_json::from_str::<ai::router::AiRouterConfig>(&json_str).unwrap_or_default()
     } else {
         ai::router::AiRouterConfig::default()
@@ -601,6 +684,13 @@ pub async fn transcribe_and_clean(
     let snips = state.db.get_snippets().unwrap_or_default();
 
     let settings = state.db.get_all_settings().unwrap_or_default();
+    if router_config.custom_endpoint.as_deref().unwrap_or("").trim().is_empty() {
+        if let Some(ep) = settings.get("cloud_endpoint_custom") {
+            if !ep.trim().is_empty() {
+                router_config.custom_endpoint = Some(ep.trim().to_string());
+            }
+        }
+    }
     let remove_fillers = settings.get("remove_filler_words").map(|v| v != "false").unwrap_or(true);
     let remove_repeats = settings.get("remove_repeated_words").map(|v| v != "false").unwrap_or(true);
     let remove_corrections = settings.get("remove_self_corrections").map(|v| v != "false").unwrap_or(true);
@@ -612,7 +702,7 @@ pub async fn transcribe_and_clean(
         .filter(|s| !s.is_empty())
         .collect();
 
-    ai::clean_transcript_routed_full(
+    let mut cleaned = ai::clean_transcript_routed_full(
         &router_config,
         &raw_text,
         &style,
@@ -626,7 +716,31 @@ pub async fn transcribe_and_clean(
         clean_sentences,
         &custom_fillers,
     )
-    .await
+    .await?;
+
+    let local_llm_model = settings
+        .get("local_llm_model")
+        .cloned()
+        .unwrap_or_else(|| "heuristic-rule-engine".to_string());
+    let custom_llm_path = settings.get("custom_llm_path").cloned();
+    if !style.eq_ignore_ascii_case("raw")
+        && router_config.mode == ai::router::AiOperatingMode::Local
+        && router_config.default_local_model == "heuristic-rule-engine"
+        && local_llm_model != "heuristic-rule-engine"
+    {
+        if let Some(gguf_refined) = ai::refine_with_local_gguf(
+            &local_llm_model,
+            custom_llm_path.as_deref(),
+            &cleaned,
+            &style,
+        )
+        .await
+        {
+            cleaned = gguf_refined;
+        }
+    }
+
+    Ok(cleaned)
 }
 
 #[tauri::command]
@@ -681,19 +795,33 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String
 
 #[tauri::command]
 pub fn save_settings(app_handle: AppHandle, settings: HashMap<String, String>, state: State<'_, AppState>) -> Result<(), String> {
+    let prev_hotkey = state.db.get_setting("hotkey");
+
+    if let Some(new_hotkey) = settings.get("hotkey") {
+        use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+        let shortcut = new_hotkey
+            .parse::<Shortcut>()
+            .map_err(|e| format!("Invalid hotkey '{}': {}", new_hotkey, e))?;
+
+        let _ = app_handle.global_shortcut().unregister_all();
+        if let Err(e) = app_handle.global_shortcut().register(shortcut) {
+            if let Some(ref prev) = prev_hotkey {
+                if let Ok(prev_sc) = prev.parse::<Shortcut>() {
+                    let _ = app_handle.global_shortcut().register(prev_sc);
+                }
+            }
+            return Err(format!("Failed to register hotkey '{}': {}", new_hotkey, e));
+        }
+    }
+
     for (k, v) in &settings {
         state.db.set_setting(k, v).map_err(|e| e.to_string())?;
     }
-    if let Some(new_hotkey) = settings.get("hotkey") {
-        use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
-        let _ = app_handle.global_shortcut().unregister_all();
-        if let Ok(shortcut) = new_hotkey.parse::<Shortcut>() {
-            let _ = app_handle.global_shortcut().register(shortcut);
-        }
-        if new_hotkey != "Control+Space" {
-            if let Ok(ctrl_space) = "Control+Space".parse::<Shortcut>() {
-                let _ = app_handle.global_shortcut().register(ctrl_space);
-            }
+    if let Some(dev_name) = settings.get("audio_device") {
+        if dev_name == "default" || dev_name.trim().is_empty() {
+            state.audio.set_device(None);
+        } else {
+            state.audio.set_device(Some(dev_name.clone()));
         }
     }
     Ok(())
@@ -731,24 +859,35 @@ pub fn list_local_llm_models() -> Vec<ai::LocalLlmModelInfo> {
 }
 
 #[tauri::command]
-pub fn get_offline_system_status(state: State<'_, AppState>) -> OfflineSystemStatus {
+pub async fn get_offline_system_status(state: State<'_, AppState>) -> Result<OfflineSystemStatus, String> {
     let settings = state.db.get_all_settings().unwrap_or_default();
-    let stt = settings.get("local_stt_model").cloned().unwrap_or_else(|| "base.en".to_string());
-    let llm = settings.get("local_llm_model").cloned().unwrap_or_else(|| "heuristic-rule-engine".to_string());
+    tokio::task::spawn_blocking(move || {
+        let stt = settings.get("local_stt_model").cloned().unwrap_or_else(|| "base.en".to_string());
+        let llm = settings.get("local_llm_model").cloned().unwrap_or_else(|| "heuristic-rule-engine".to_string());
+        let models = stt::list_local_speech_models();
+        let custom_stt_ready = settings
+            .get("custom_stt_path")
+            .map(|p| !p.trim().is_empty() && std::path::Path::new(p.trim()).exists())
+            .unwrap_or(false);
+        let model_downloaded = custom_stt_ready || models.iter().any(|m| m.id == stt && m.is_downloaded);
+        let runtime_ready = stt::is_local_stt_runtime_available();
 
-    OfflineSystemStatus {
-        is_offline_ready: true,
-        active_stt_engine: format!("whisper.cpp ({})", stt),
-        active_llm_engine: if llm == "heuristic-rule-engine" {
-            "Zero-RAM Local Rule Engine".to_string()
-        } else {
-            format!("llama.cpp ({})", llm)
-        },
-        vad_enabled: true,
-        memory_allocated_mb: if llm == "heuristic-rule-engine" { 145 } else { 480 },
-        cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
-        metal_or_cuda_available: cfg!(target_os = "macos"),
-    }
+        OfflineSystemStatus {
+            is_offline_ready: model_downloaded && runtime_ready,
+            active_stt_engine: format!("whisper.cpp ({})", stt),
+            active_llm_engine: if llm == "heuristic-rule-engine" {
+                "Zero-RAM Local Rule Engine".to_string()
+            } else {
+                format!("llama.cpp ({})", llm)
+            },
+            vad_enabled: settings.get("vad_auto_stop").map(|v| v != "false").unwrap_or(true),
+            memory_allocated_mb: if llm == "heuristic-rule-engine" { 145 } else { 480 },
+            cpu_threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4),
+            metal_or_cuda_available: cfg!(target_os = "macos"),
+        }
+    })
+    .await
+    .map_err(|e| format!("Failed to inspect offline system status: {}", e))
 }
 
 #[tauri::command]
@@ -944,13 +1083,18 @@ pub fn clear_network_audit_events(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn hide_pill_window(app_handle: AppHandle, state: State<'_, AppState>) {
-    state.audio.cancel();
-    *state.recording_start.lock() = None;
-    state.is_processing.store(false, Ordering::SeqCst);
+    let was_recording = state.audio.is_recording();
+    if was_recording {
+        state.audio.cancel();
+        *state.recording_start.lock() = None;
+        state.is_processing.store(false, Ordering::SeqCst);
+    }
     if let Some(pill) = app_handle.get_webview_window("pill") {
         let _ = pill.hide();
     }
-    let _ = app_handle.emit("amiyo-recording-cancelled", ());
+    if was_recording {
+        let _ = app_handle.emit("amiyo-recording-cancelled", ());
+    }
 }
 
 #[tauri::command]

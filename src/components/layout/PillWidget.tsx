@@ -21,6 +21,7 @@ export const PillWidget: React.FC = () => {
     audioLevel,
     durationMs,
     targetApp,
+    cleanedText,
     errorMessage,
     startRecording,
     stopRecording,
@@ -31,6 +32,7 @@ export const PillWidget: React.FC = () => {
   } = useDictationStore();
 
   const handleStartDragging = (e: React.MouseEvent) => {
+    e.stopPropagation();
     // If clicked while failed, reset error
     if (state === 'failed') {
       reset();
@@ -143,7 +145,7 @@ export const PillWidget: React.FC = () => {
             {state === 'paused' && 'Paused'}
             {state === 'processing' && 'Transcribing...'}
             {state === 'inserting' && 'Typing...'}
-            {state === 'completed' && 'Inserted!'}
+            {state === 'completed' && (cleanedText ? 'Inserted!' : 'No speech')}
             {state === 'failed' && (errorMessage ? 'Notice' : 'Ready')}
             {state === 'idle' && 'AMIYO FLOW'}
           </div>

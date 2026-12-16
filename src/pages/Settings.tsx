@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Settings as SettingsIcon,
   Mic,
@@ -8,13 +8,18 @@ import {
   Trash2,
   Cpu,
   Sparkles,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
 
 export const Settings: React.FC = () => {
-  const { settings, devices, updateSetting, loadDevices, selectDevice } = useSettingsStore();
+  const { settings, devices, updateSetting, updateSettings, loadDevices, selectDevice } = useSettingsStore();
   const { clearAllHistory } = useWorkspaceStore();
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   useEffect(() => {
     loadDevices();
@@ -41,6 +46,11 @@ export const Settings: React.FC = () => {
             Hardware audio selection, global keyboard shortcuts, and native OS insertion behavior.
           </p>
         </div>
+        {settingsError && (
+          <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
+            {settingsError}
+          </div>
+        )}
       </div>
 
       <div className="space-y-6">
@@ -52,7 +62,18 @@ export const Settings: React.FC = () => {
           </div>
 
           <div className="space-y-2">
-            <label className="text-xs text-slate-400 block font-medium">Select Microphone Device</label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs text-slate-400 block font-medium">Select Microphone Device</label>
+              <button
+                type="button"
+                onClick={() => loadDevices()}
+                className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 cursor-pointer"
+                title="Rescan connected audio input devices"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Refresh Devices</span>
+              </button>
+            </div>
             <select
               value={settings.audio_device}
               onChange={(e) => selectDevice(e.target.value)}
@@ -83,7 +104,14 @@ export const Settings: React.FC = () => {
               <label className="text-xs text-slate-400 block font-medium">Activation Hotkey</label>
               <select
                 value={settings.hotkey === 'CommandOrControl+Shift+Space' ? 'Control+Space' : (settings.hotkey || 'Control+Space')}
-                onChange={(e) => updateSetting('hotkey', e.target.value)}
+                onChange={async (e) => {
+                  setHotkeyError(null);
+                  try {
+                    await updateSetting('hotkey', e.target.value);
+                  } catch (err: any) {
+                    setHotkeyError(err?.message || String(err));
+                  }
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500 font-mono"
               >
                 {hotkeys.map((h) => (
@@ -92,6 +120,9 @@ export const Settings: React.FC = () => {
                   </option>
                 ))}
               </select>
+              {hotkeyError && (
+                <p className="text-[11px] text-rose-400">{hotkeyError}</p>
+              )}
               <p className="text-[10px] text-slate-500">
                 Recommended: <code className="text-cyan-400">Control+Space</code> or <code className="text-cyan-400">F8</code>. (Windows reserves Alt+Space for window menus).
               </p>
@@ -147,6 +178,10 @@ export const Settings: React.FC = () => {
                 <option value="small.en">Whisper Small (English) — 466 MB (High Precision)</option>
                 <option value="base">Whisper Base (Multilingual) — 142 MB (English, Hindi, Bengali)</option>
                 <option value="small">Whisper Small (Multilingual) — 466 MB (Multilingual High Precision)</option>
+                <option value="distil-large-v3">Whisper Distil-Large v3 — 756 MB (Turbo Distilled)</option>
+                <option value="large-v3-turbo">Whisper Large v3 Turbo — 809 MB (Flagship Universal)</option>
+                <option value="medium.en">Whisper Medium (English) — 1530 MB (Academic Studio)</option>
+                <option value="medium">Whisper Medium (Multilingual) — 1530 MB (99 Languages)</option>
               </select>
               <p className="text-[10px] text-slate-500">
                 Executes 100% locally on CPU via faster-whisper INT8 quantization with zero cloud latency.
@@ -185,13 +220,21 @@ export const Settings: React.FC = () => {
               <input
                 type="checkbox"
                 checked={settings.vad_auto_stop !== 'false' && settings.silence_cutoff_ms !== '0'}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const enabled = e.target.checked;
-                  updateSetting('vad_auto_stop', enabled ? 'true' : 'false');
-                  if (!enabled) {
-                    updateSetting('silence_cutoff_ms', '0');
-                  } else if (settings.silence_cutoff_ms === '0') {
-                    updateSetting('silence_cutoff_ms', '2500');
+                  const nextCutoff = !enabled
+                    ? '0'
+                    : settings.silence_cutoff_ms === '0'
+                    ? '2500'
+                    : settings.silence_cutoff_ms || '2500';
+                  try {
+                    setSettingsError(null);
+                    await updateSettings({
+                      vad_auto_stop: enabled ? 'true' : 'false',
+                      silence_cutoff_ms: nextCutoff,
+                    });
+                  } catch (err: any) {
+                    setSettingsError(err?.message || String(err));
                   }
                 }}
                 className="w-4 h-4 rounded text-cyan-500 bg-slate-950 border-slate-700"
@@ -207,13 +250,16 @@ export const Settings: React.FC = () => {
               </div>
               <select
                 value={settings.silence_cutoff_ms || '2500'}
-                onChange={(e) => {
+                onChange={async (e) => {
                   const val = e.target.value;
-                  updateSetting('silence_cutoff_ms', val);
-                  if (val === '0') {
-                    updateSetting('vad_auto_stop', 'false');
-                  } else {
-                    updateSetting('vad_auto_stop', 'true');
+                  try {
+                    setSettingsError(null);
+                    await updateSettings({
+                      silence_cutoff_ms: val,
+                      vad_auto_stop: val === '0' ? 'false' : 'true',
+                    });
+                  } catch (err: any) {
+                    setSettingsError(err?.message || String(err));
                   }
                 }}
                 className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
@@ -223,6 +269,7 @@ export const Settings: React.FC = () => {
                 <option value="3000">3.0 seconds (Relaxed Conversational)</option>
                 <option value="3500">3.5 seconds (Extended Pauses)</option>
                 <option value="4000">4.0 seconds (Deep Thinking)</option>
+                <option value="5000">5.0 seconds (Long Thinker)</option>
                 <option value="0">Disabled (Manual Hotkey Stop Only)</option>
               </select>
             </div>
@@ -271,7 +318,7 @@ export const Settings: React.FC = () => {
               <div>
                 <span className="text-xs font-semibold text-white block">Insertion Mechanism</span>
                 <span className="text-[11px] text-slate-400">
-                  Direct Win32 Unicode Keystrokes (recommended, never alters clipboard) or Clipboard Paste.
+                  Direct OS Unicode dispatch (recommended on Windows, never alters clipboard) or Clipboard Paste (with clipboard preservation).
                 </span>
               </div>
               <select
@@ -280,20 +327,31 @@ export const Settings: React.FC = () => {
                 className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
               >
                 <option value="false">Direct Unicode Keystrokes (Recommended)</option>
-                <option value="true">Clipboard Paste (Legacy)</option>
+                <option value="true">Clipboard Paste (Preserve Clipboard)</option>
               </select>
             </div>
 
-            <div className="flex items-center justify-between border-t border-slate-800 pt-3">
+            <div className="flex items-center justify-between border-t border-slate-800 pt-3 gap-4">
               <div>
                 <span className="text-xs font-semibold text-white block">Clipboard Restore Buffer Delay</span>
                 <span className="text-[11px] text-slate-400">
                   Delay before restoring user's original clipboard content after pasting.
                 </span>
               </div>
-              <span className="font-mono text-xs text-cyan-400 font-bold">
-                {settings.restore_clipboard_delay_ms || 35} ms
-              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                <input
+                  type="range"
+                  min="100"
+                  max="1500"
+                  step="50"
+                  value={settings.restore_clipboard_delay_ms || '350'}
+                  onChange={(e) => updateSetting('restore_clipboard_delay_ms', e.target.value)}
+                  className="w-28 accent-cyan-500 bg-slate-800"
+                />
+                <span className="font-mono text-xs text-cyan-400 font-bold w-16 text-right">
+                  {settings.restore_clipboard_delay_ms || 350} ms
+                </span>
+              </div>
             </div>
           </div>
         </div>
@@ -350,6 +408,21 @@ export const Settings: React.FC = () => {
                 className="w-4 h-4 rounded text-emerald-500 bg-slate-950 border-slate-700"
               />
             </div>
+
+            <div className="flex items-center justify-between border-t border-slate-800 pt-3">
+              <div>
+                <span className="text-xs font-semibold text-white block">Clean Sentences &amp; Punctuation</span>
+                <span className="text-[11px] text-slate-400">
+                  Capitalize sentences, expand contractions (<span className="text-violet-300 font-mono">dont → don't</span>), and apply smart punctuation.
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.clean_sentences !== 'false'}
+                onChange={(e) => updateSetting('clean_sentences', e.target.checked ? 'true' : 'false')}
+                className="w-4 h-4 rounded text-violet-500 bg-slate-950 border-slate-700"
+              />
+            </div>
           </div>
         </div>
 
@@ -378,18 +451,39 @@ export const Settings: React.FC = () => {
                   Permanently delete all SQLite records and transcripts on this machine.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (confirm('Are you sure you want to purge all local history?')) {
-                    clearAllHistory();
-                  }
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-medium border border-rose-500/30 transition-all"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Purge Database</span>
-              </button>
+              {confirmPurge ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-rose-300 flex items-center gap-1">
+                    <AlertTriangle className="w-3.5 h-3.5" /> Confirm?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAllHistory();
+                      setConfirmPurge(false);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Yes, Purge
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmPurge(false)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmPurge(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-medium border border-rose-500/30 transition-all cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Purge Database</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -15,6 +15,7 @@ export const Dictionary: React.FC = () => {
   const [newReplacement, setNewReplacement] = useState('');
   const [newCategory, setNewCategory] = useState('Technical');
   const [isAdding, setIsAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const categories = ['All', 'Technical', 'Names', 'Brands', 'Acronyms'];
   const [selectedCat, setSelectedCat] = useState('All');
@@ -31,6 +32,7 @@ export const Dictionary: React.FC = () => {
     e.preventDefault();
     if (!newWord.trim()) return;
     setIsAdding(true);
+    setAddError(null);
     try {
       await addDictionaryWord(
         newWord.trim(),
@@ -39,6 +41,8 @@ export const Dictionary: React.FC = () => {
       );
       setNewWord('');
       setNewReplacement('');
+    } catch (err: any) {
+      setAddError(err?.message || String(err) || 'Failed to save dictionary word.');
     } finally {
       setIsAdding(false);
     }
@@ -120,7 +124,8 @@ export const Dictionary: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex justify-end pt-1">
+        <div className="flex items-center justify-between pt-1">
+          {addError ? <span className="text-xs text-rose-400">{addError}</span> : <span />}
           <button
             type="submit"
             disabled={isAdding || !newWord.trim()}
