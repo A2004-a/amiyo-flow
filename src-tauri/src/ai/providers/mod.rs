@@ -60,13 +60,11 @@ pub fn list_supported_cloud_providers() -> Vec<CloudProviderMeta> {
             id: "anthropic".to_string(),
             name: "Anthropic Claude".to_string(),
             description: "State-of-the-art intelligent formatting, coding & analysis".to_string(),
-            default_model: "claude-3-5-haiku-20241022".to_string(),
+            default_model: "claude-haiku-5-5".to_string(),
             supported_models: vec![
-                "claude-3-5-sonnet-20241022".to_string(),
-                "claude-3-5-haiku-20241022".to_string(),
-                "claude-3-opus-20240229".to_string(),
-                "claude-3-sonnet-20240229".to_string(),
-                "claude-3-haiku-20240307".to_string(),
+                "claude-haiku-5-5".to_string(),
+                "claude-sonnet-5-6".to_string(),
+                "claude-opus-5-6".to_string(),
             ],
             docs_url: "https://docs.anthropic.com/en/docs/about-claude/models".to_string(),
             endpoint: "https://api.anthropic.com/v1/messages".to_string(),
@@ -240,7 +238,6 @@ struct AnthropicReq {
     max_tokens: u32,
     system: Option<String>,
     messages: Vec<AnthropicMsg>,
-    temperature: f32,
 }
 
 #[derive(Serialize)]
@@ -342,14 +339,18 @@ impl CloudAIClient {
             "anthropic" => {
                 let url = "https://api.anthropic.com/v1/messages";
                 let req = AnthropicReq {
-                    model: if model.is_empty() { "claude-3-5-haiku-20241022".to_string() } else { model.to_string() },
+                    // Claude 3 models are retired, so settings saved with one move to the current default
+                    model: if model.is_empty() || model.starts_with("claude-3") {
+                        "claude-haiku-5-5".to_string()
+                    } else {
+                        model.to_string()
+                    },
                     max_tokens: 1024,
                     system: system_prompt.map(|s| s.to_string()),
                     messages: vec![AnthropicMsg {
                         role: "user".to_string(),
                         content: prompt.to_string(),
                     }],
-                    temperature,
                 };
 
                 let resp = client
@@ -517,7 +518,7 @@ impl CloudAIClient {
         match provider.to_lowercase().as_str() {
             "openai" => "gpt-4o-mini".to_string(),
             "deepseek" => "deepseek-chat".to_string(),
-            "anthropic" => "claude-3-5-haiku-20241022".to_string(),
+            "anthropic" => "claude-haiku-5-5".to_string(),
             "gemini" => "gemini-2.0-flash".to_string(),
             "groq" => "llama-3.3-70b-versatile".to_string(),
             "openrouter" => "meta-llama/llama-3.3-70b-instruct".to_string(),

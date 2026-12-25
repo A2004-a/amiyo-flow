@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   PenTool,
   Check,
@@ -25,6 +25,7 @@ import {
   Mail,
 } from 'lucide-react';
 import { useSettingsStore } from '../stores/useSettingsStore';
+import { api } from '../lib/tauri';
 
 interface StyleDefinition {
   id: string;
@@ -1231,7 +1232,27 @@ export const WritingStyles: React.FC = () => {
   const isCorrectionsActive = settings.remove_self_corrections !== 'false';
   const isSentencesActive = settings.clean_sentences !== 'false';
 
+  // The desktop app previews with the same engine that types; the copy below is for the browser only
+  const [enginePreview, setEnginePreview] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    api
+      .previewCleanup(simulatorInput, {
+        removeFillers: isFillersActive,
+        removeRepeats: isRepeatsActive,
+        removeCorrections: isCorrectionsActive,
+        cleanSentences: isSentencesActive,
+        customFillers,
+      })
+      .then((text) => current && setEnginePreview(text))
+      .catch(() => current && setEnginePreview(null));
+    return () => {
+      current = false;
+    };
+  }, [simulatorInput, isFillersActive, isRepeatsActive, isCorrectionsActive, isSentencesActive, customFillers]);
+
   const simulatedOutput = useMemo(() => {
+    if (enginePreview !== null) return enginePreview;
     return simulateCleanup(
       simulatorInput,
       isFillersActive,
@@ -1241,6 +1262,7 @@ export const WritingStyles: React.FC = () => {
       customFillers
     );
   }, [
+    enginePreview,
     simulatorInput,
     isFillersActive,
     isRepeatsActive,
@@ -1362,9 +1384,9 @@ export const WritingStyles: React.FC = () => {
       id: 'Professional',
       name: 'Professional & Business',
       icon: Briefcase,
-      description: 'Polished executive prose. Crisp, direct, professional, and courteous.',
+      description: 'Your own words with clean punctuation, and no fillers or repeats. Say "in business style: ..." to have a message reworded.',
       exampleSpoken: 'um hey I was just checking if we can maybe move the meeting to three PM if that works for you',
-      exampleOutput: 'Would it be possible to reschedule our meeting to 3:00 PM today? Please let me know if that works for your schedule.',
+      exampleOutput: 'Hey I was just checking if we can maybe move the meeting to 3 PM if that works for you.',
     },
     {
       id: 'Casual',
@@ -1497,7 +1519,7 @@ export const WritingStyles: React.FC = () => {
                 </div>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed min-h-[36px]">
-                Filters vocal throat clearing (<span className="text-amber-300 font-mono">ahem, cough, gasp</span>), thinking pauses (<span className="text-amber-300 font-mono">let me think</span>), starter hesitations (<span className="text-amber-300 font-mono">and, so</span>), and regional slang (<span className="text-amber-300 font-mono">yaar, bhai, arre, accha, matlab</span>).
+                Filters vocal throat clearing (<span className="text-amber-300 font-mono">um, uh, ahem</span>), thinking pauses (<span className="text-amber-300 font-mono">let me think</span>), starter hesitations (<span className="text-amber-300 font-mono">and, so</span>), and regional slang (<span className="text-amber-300 font-mono">yaar, bhai, arre, accha</span>).
               </p>
             </div>
             <div className="text-[10px] bg-slate-950/90 rounded-lg p-2.5 border border-slate-800/80 font-mono text-slate-400 min-h-[52px] flex flex-col justify-center">

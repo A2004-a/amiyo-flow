@@ -29,6 +29,44 @@ pub struct DictationResult {
     pub word_count: usize,
     pub target_app: String,
     pub error: Option<String>,
+    /// True when this call did nothing because the recording was already being finished
+    #[serde(default)]
+    pub ignored: bool,
+}
+
+/// Hides the pill after a delay, unless a new dictation has started in the meantime.
+fn hide_pill_later(app_handle: &AppHandle, delay_ms: u64) {
+    let app = app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let session = app.state::<AppState>().session.load(Ordering::SeqCst);
+        tokio::time::sleep(tokio::time::Duration::from_millis(delay_ms)).await;
+        let state = app.state::<AppState>();
+        if state.session.load(Ordering::SeqCst) == session && !state.audio.is_recording() {
+            if let Some(pill) = app.get_webview_window("pill") {
+                let _ = pill.hide();
+            }
+        }
+    });
+}
+
+/// Shows why a recording could not start. The pill is the only visible place when a hotkey was used.
+fn report_start_failure(app_handle: &AppHandle, message: &str) {
+    let _ = app_handle.emit("amiyo-dictation-failed", message);
+    if let Some(pill) = app_handle.get_webview_window("pill") {
+        let _ = pill.show();
+    }
+    hide_pill_later(app_handle, 6000);
+}
+
+/// Time recorded so far, not counting pauses.
+fn active_duration_ms(state: &AppState) -> u64 {
+    let total = match *state.recording_start.lock() {
+        Some(started) => started.elapsed(),
+        None => return 0,
+    };
+    let (paused_since, paused_total) = *state.pause_clock.lock();
+    let paused = paused_total + paused_since.map(|p| p.elapsed()).unwrap_or_default();
+    total.saturating_sub(paused).as_millis() as u64
 }
 
 #[tauri::command]
@@ -56,14 +94,10 @@ pub fn get_recording_state(state: State<'_, AppState>) -> RecordingStateResponse
     let is_proc = state.is_processing.load(Ordering::SeqCst);
     let app_name = state.target_app_name.lock().clone();
     let app_title = state.target_app_title.lock().clone();
-    let mut duration = state
-        .recording_start
-        .lock()
-        .map(|s| s.elapsed().as_millis() as u64)
-        .unwrap_or(0);
+    let mut duration = active_duration_ms(&state);
 
     // Auto-recover from stale/zombie recordings (> 60 minutes without completion)
-    if is_rec && duration > 3_600_000 {
+    if is_rec && duration > 3_600_000 && !state.meeting_mode.load(Ordering::SeqCst) {
         state.audio.cancel();
         *state.recording_start.lock() = None;
         is_rec = false;
@@ -81,7 +115,19 @@ pub fn get_recording_state(state: State<'_, AppState>) -> RecordingStateResponse
 }
 
 #[tauri::command]
-pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) -> Result<ForegroundWindowInfo, String> {
+pub async fn start_recording(
+    meeting: Option<bool>,
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ForegroundWindowInfo, String> {
+    let meeting = meeting.unwrap_or(false);
+    if state.audio.is_recording() && state.meeting_mode.load(Ordering::SeqCst) {
+        return Err("A meeting is being recorded. Finish it before starting a dictation.".to_string());
+    }
+    if state.is_processing.load(Ordering::SeqCst) {
+        return Err("Still finishing the previous dictation. Try again in a moment.".to_string());
+    }
+
     // If previous recording is still marked active, clear it first
     if state.audio.is_recording() {
         state.audio.cancel();
@@ -89,20 +135,17 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
     }
 
     if let Some(fg) = input::get_foreground_window() {
-        let lower_proc = fg.process_name.to_lowercase();
-        let lower_title = fg.title.to_lowercase();
         let main_focused = app_handle
             .get_webview_window("main")
             .and_then(|w| w.is_focused().ok())
             .unwrap_or(false);
-        let is_pill = lower_title.contains("pill") || (!main_focused && (lower_proc.contains("amiyo") || lower_title.contains("amiyo")));
-        let is_amiyo = lower_proc.contains("amiyo") || lower_title.contains("amiyo") || is_pill;
+        let is_amiyo = input::is_own_window(&fg);
 
         if !is_amiyo && fg.hwnd != 0 {
             *state.target_hwnd.lock() = fg.hwnd;
             *state.target_app_name.lock() = fg.process_name;
             *state.target_app_title.lock() = fg.title;
-        } else if is_amiyo && main_focused && !lower_title.contains("pill") {
+        } else if is_amiyo && main_focused {
             // Recording initiated directly from AMIYO FLOW main workspace (Live Studio / Dashboard):
             // clear any stale prior external target so we don't hijack focus back to an old window.
             *state.target_hwnd.lock() = 0;
@@ -110,7 +153,15 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
             *state.target_app_title.lock() = fg.title;
         }
     }
-    *state.recording_start.lock() = Some(Instant::now());
+
+    #[cfg(target_os = "macos")]
+    if let Err(e) = tokio::task::spawn_blocking(audio::permission::ensure_microphone_access)
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    {
+        report_start_failure(&app_handle, &e);
+        return Err(e);
+    }
 
     let settings = state.db.get_all_settings().unwrap_or_default();
     let stt_model_to_warm = settings
@@ -119,8 +170,9 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
         .unwrap_or_else(|| "base.en".to_string());
 
     // Pre-warm the on-device speech engine in the background while user speaks
+    let custom_model_to_warm = settings.get("custom_stt_path").cloned();
     std::thread::spawn(move || {
-        stt::warmup_engine(&stt_model_to_warm);
+        stt::warmup_engine(&stt_model_to_warm, custom_model_to_warm.as_deref());
     });
     let vad_enabled = settings
         .get("vad_auto_stop")
@@ -132,7 +184,8 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
         .and_then(|v| v.parse().ok())
         .unwrap_or(2500);
 
-    let vad_config = if vad_enabled && silence_cutoff_ms > 0 {
+    // Meetings have natural long pauses, so silence must never end them
+    let vad_config = if vad_enabled && silence_cutoff_ms > 0 && !meeting {
         Some(crate::audio::vad::VadConfig {
             sample_rate: 16000,
             frame_size_ms: 30,
@@ -145,18 +198,16 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
     };
 
     if let Err(e) = state.audio.start_recording_with_vad(app_handle.clone(), vad_config) {
-        let _ = app_handle.emit("amiyo-dictation-failed", &e);
-        let pill_h = app_handle.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(tokio::time::Duration::from_millis(2000)).await;
-            if let Some(pill_window) = pill_h.get_webview_window("pill") {
-                let _ = pill_window.hide();
-            }
-        });
+        report_start_failure(&app_handle, &e);
         return Err(e);
     }
+    state.session.fetch_add(1, Ordering::SeqCst);
+    state.meeting_mode.store(meeting, Ordering::SeqCst);
+    *state.pause_clock.lock() = Default::default();
+    *state.recording_start.lock() = Some(Instant::now());
 
-    if let Some(pill_window) = app_handle.get_webview_window("pill") {
+    // The pill's "Stop & Insert" makes no sense for meetings, which have their own controls
+    if let Some(pill_window) = app_handle.get_webview_window("pill").filter(|_| !meeting) {
         let pill_w = 440.0;
         let pill_h = 78.0;
         let _ = pill_window.set_size(tauri::Size::Logical(tauri::LogicalSize {
@@ -195,12 +246,21 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
 #[tauri::command]
 pub fn pause_recording(app_handle: AppHandle, state: State<'_, AppState>) {
     state.audio.pause();
+    if state.audio.is_paused() {
+        state.pause_clock.lock().0.get_or_insert_with(Instant::now);
+    }
     let _ = app_handle.emit("amiyo-recording-paused", ());
 }
 
 #[tauri::command]
 pub fn resume_recording(app_handle: AppHandle, state: State<'_, AppState>) {
     state.audio.resume();
+    {
+        let mut clock = state.pause_clock.lock();
+        if let Some(since) = clock.0.take() {
+            clock.1 += since.elapsed();
+        }
+    }
     let _ = app_handle.emit("amiyo-recording-resumed", ());
 }
 
@@ -208,7 +268,7 @@ pub fn resume_recording(app_handle: AppHandle, state: State<'_, AppState>) {
 pub fn cancel_recording(app_handle: AppHandle, state: State<'_, AppState>) {
     state.audio.cancel();
     *state.recording_start.lock() = None;
-    state.is_processing.store(false, Ordering::SeqCst);
+    state.meeting_mode.store(false, Ordering::SeqCst);
 
     if let Some(pill_window) = app_handle.get_webview_window("pill") {
         let _ = pill_window.hide();
@@ -217,54 +277,56 @@ pub fn cancel_recording(app_handle: AppHandle, state: State<'_, AppState>) {
     let _ = app_handle.emit("amiyo-recording-cancelled", ());
 }
 
+/// Clears the "processing" flag however finishing ends, so a failure can never block later dictations.
+struct ProcessingGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for ProcessingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 async fn finalize_recording_internal(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     should_insert: bool,
 ) -> Result<DictationResult, String> {
-    let duration_ms = state
-        .recording_start
-        .lock()
-        .map(|s| s.elapsed().as_millis() as u64)
-        .unwrap_or(0);
-    *state.recording_start.lock() = None;
+    if should_insert && state.audio.is_recording() && state.meeting_mode.load(Ordering::SeqCst) {
+        return Err("A meeting is being recorded. Finish it on the Meetings page.".to_string());
+    }
+    // Only one stop request may finish a recording. A second one (hotkey, button and silence can
+    // coincide) must not disturb the first or overwrite its result with an empty one.
+    if !state.audio.is_recording() || state.is_processing.swap(true, Ordering::SeqCst) {
+        return Ok(DictationResult {
+            success: true,
+            raw_text: String::new(),
+            cleaned_text: String::new(),
+            duration_ms: 0,
+            word_count: 0,
+            target_app: state.target_app_name.lock().clone(),
+            error: None,
+            ignored: true,
+        });
+    }
 
-    state.is_processing.store(true, Ordering::SeqCst);
+    let _processing = ProcessingGuard(state.is_processing.clone());
+
+    let duration_ms = active_duration_ms(&state);
+    *state.recording_start.lock() = None;
+    state.meeting_mode.store(false, Ordering::SeqCst);
     let _ = app_handle.emit("amiyo-processing-started", ());
 
     let (wav_bytes, _samples) = match state.audio.stop_recording() {
         Ok(res) => res,
         Err(e) => {
-            state.is_processing.store(false, Ordering::SeqCst);
-            if e == "Not currently recording" {
-                if let Some(pill_window) = app_handle.get_webview_window("pill") {
-                    let _ = pill_window.hide();
-                }
-                return Ok(DictationResult {
-                    success: true,
-                    raw_text: String::new(),
-                    cleaned_text: String::new(),
-                    duration_ms: 0,
-                    word_count: 0,
-                    target_app: state.target_app_name.lock().clone(),
-                    error: None,
-                });
-            }
             let _ = app_handle.emit("amiyo-dictation-failed", &e);
-            let pill_h = app_handle.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(tokio::time::Duration::from_millis(2000)).await;
-                if let Some(pill_window) = pill_h.get_webview_window("pill") {
-                    let _ = pill_window.hide();
-                }
-            });
+            hide_pill_later(&app_handle, 6000);
             return Err(e);
         }
     };
 
     // If audio buffer was empty or shorter than 50ms of audio, finish cleanly without error
     if wav_bytes.is_empty() || _samples < 800 {
-        state.is_processing.store(false, Ordering::SeqCst);
         if let Some(pill_window) = app_handle.get_webview_window("pill") {
             let _ = pill_window.hide();
         }
@@ -276,6 +338,7 @@ async fn finalize_recording_internal(
             word_count: 0,
             target_app: state.target_app_name.lock().clone(),
             error: None,
+            ignored: false,
         };
         let _ = app_handle.emit("amiyo-dictation-completed", &res);
         return Ok(res);
@@ -288,9 +351,7 @@ async fn finalize_recording_internal(
     // Check if user is currently focused on an external application right now (e.g. Claude, Antigravity, etc.)
     let mut current_fg_is_amiyo = true;
     if let Some(fg) = input::get_foreground_window() {
-        let is_amiyo = fg.process_name.to_lowercase().contains("amiyo") 
-            || fg.title.to_lowercase().contains("amiyo")
-            || fg.title.to_lowercase().contains("pill");
+        let is_amiyo = input::is_own_window(&fg);
         current_fg_is_amiyo = is_amiyo;
         if !is_amiyo && fg.hwnd != 0 {
             target_hwnd = fg.hwnd;
@@ -316,21 +377,16 @@ async fn finalize_recording_internal(
     let dictionary = state.db.get_dictionary().unwrap_or_default();
     let snippets = state.db.get_snippets().unwrap_or_default();
 
-    let mut dict_terms = dictionary
-        .iter()
-        .map(|d| d.word.clone())
-        .collect::<Vec<_>>();
+    let mut dict_terms = stt::prompt_terms(&dictionary);
 
     // If target app or window title contains "opencode", inject OpenCode vocabulary into dict_prompt
     let target_lower = format!("{} {}", target_app, target_title).to_lowercase();
     if target_lower.contains("opencode") {
         dict_terms.push("OpenCode".to_string());
-        dict_terms.push("Hey OpenCode".to_string());
         dict_terms.push("keyboard interface".to_string());
-        dict_terms.push("Word-like app".to_string());
     }
 
-    let dict_prompt = dict_terms.join(", ");
+    let dict_prompt = stt::prompt_sentence(&dict_terms);
 
     let mut router_config = if let Some(json_str) = state.db.get_setting("ai_router_config") {
         serde_json::from_str::<ai::router::AiRouterConfig>(&json_str).unwrap_or_default()
@@ -419,15 +475,8 @@ async fn finalize_recording_internal(
         {
             Ok(t) => t,
             Err(e) => {
-                state.is_processing.store(false, Ordering::SeqCst);
                 let _ = app_handle.emit("amiyo-dictation-failed", &e);
-                let pill_h = app_handle.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(tokio::time::Duration::from_millis(2000)).await;
-                    if let Some(pill_window) = pill_h.get_webview_window("pill") {
-                        let _ = pill_window.hide();
-                    }
-                });
+                hide_pill_later(&app_handle, 6000);
                 return Err(format!("Local transcription failed: {}", e));
             }
         }
@@ -448,8 +497,12 @@ async fn finalize_recording_internal(
     let (spoken_style_opt, _) = ai::extract_spoken_style_command(&raw_text);
     let effective_style = spoken_style_opt.clone().unwrap_or_else(|| style.clone());
     if let Some(ref new_style) = spoken_style_opt {
-        let _ = state.db.set_setting("style", new_style);
-        let _ = app_handle.emit("amiyo-style-changed", new_style);
+        // "as an email: ..." styles this one dictation; only "switch to ..." changes the setting
+        let opening = raw_text.trim_start().to_lowercase();
+        if ["switch", "set style", "change to"].iter().any(|p| opening.starts_with(p)) {
+            let _ = state.db.set_setting("style", new_style);
+            let _ = app_handle.emit("amiyo-style-changed", new_style);
+        }
     }
 
     let mut cleaned_text = match ai::clean_transcript_routed_full(
@@ -575,7 +628,13 @@ async fn finalize_recording_internal(
             // In-app dictation (e.g. Live Studio): return success cleanly without typing OS keystrokes into AMIYO FLOW
         } else {
             let _ = app_handle.emit("amiyo-inserting-text", &text_to_insert);
-            if let Err(e) = input::insert_text(target_hwnd, &text_to_insert, use_clipboard, restore_delay_ms) {
+            let text = text_to_insert.clone();
+            let inserted = tokio::task::spawn_blocking(move || {
+                input::insert_text(target_hwnd, &text, use_clipboard, restore_delay_ms)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = inserted {
                 eprintln!("Direct text insertion error: {}", e);
                 insertion_error = Some(e);
             }
@@ -597,7 +656,6 @@ async fn finalize_recording_internal(
         let _ = state.db.add_history(hist_item);
     }
 
-    state.is_processing.store(false, Ordering::SeqCst);
 
     let res = DictationResult {
         success: insertion_error.is_none(),
@@ -607,17 +665,13 @@ async fn finalize_recording_internal(
         word_count,
         target_app,
         error: insertion_error,
+        ignored: false,
     };
 
     let _ = app_handle.emit("amiyo-dictation-completed", &res);
 
-    let pill_handle = app_handle.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(tokio::time::Duration::from_millis(1200)).await;
-        if let Some(pill) = pill_handle.get_webview_window("pill") {
-            let _ = pill.hide();
-        }
-    });
+    // Leave failures on screen long enough to read
+    hide_pill_later(&app_handle, if res.success { 1200 } else { 6000 });
 
     Ok(res)
 }
@@ -638,14 +692,40 @@ pub async fn stop_recording_only(
     finalize_recording_internal(app_handle, state, false).await
 }
 
+/// Shows what the local cleanup would type for a sample sentence.
 #[tauri::command]
-pub fn test_insert_text(text: String, use_clipboard: bool, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn preview_cleanup(
+    text: String,
+    remove_fillers: bool,
+    remove_repeats: bool,
+    remove_corrections: bool,
+    clean_sentences: bool,
+    custom_fillers: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let dictionary = state.db.get_dictionary().map_err(|e| e.to_string())?;
+    ai::clean_transcript_routed_full(
+        &ai::router::AiRouterConfig::default(),
+        &text,
+        "Professional",
+        "",
+        &dictionary,
+        &[],
+        &crate::security::network_audit::NetworkAuditor::new(),
+        remove_fillers,
+        remove_repeats,
+        remove_corrections,
+        clean_sentences,
+        &custom_fillers,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn test_insert_text(text: String, use_clipboard: bool, state: State<'_, AppState>) -> Result<(), String> {
     let fg = input::get_foreground_window();
     let target_hwnd = if let Some(ref info) = fg {
-        let is_amiyo = info.process_name.to_lowercase().contains("amiyo")
-            || info.title.to_lowercase().contains("amiyo")
-            || info.title.to_lowercase().contains("pill");
-        if is_amiyo {
+        if input::is_own_window(info) {
             let stored = *state.target_hwnd.lock();
             if stored != 0 {
                 stored
@@ -668,7 +748,9 @@ pub fn test_insert_text(text: String, use_clipboard: bool, state: State<'_, AppS
         .get_setting("restore_clipboard_delay_ms")
         .and_then(|v| v.parse().ok())
         .unwrap_or(350);
-    input::insert_text(target_hwnd, &text, use_clipboard, delay_ms)
+    tokio::task::spawn_blocking(move || input::insert_text(target_hwnd, &text, use_clipboard, delay_ms))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1106,11 +1188,12 @@ pub fn clear_network_audit_events(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn hide_pill_window(app_handle: AppHandle, state: State<'_, AppState>) {
-    let was_recording = state.audio.is_recording();
+    // Hiding the pill must not throw away a meeting in progress
+    let was_recording = state.audio.is_recording() && !state.meeting_mode.load(Ordering::SeqCst);
     if was_recording {
         state.audio.cancel();
         *state.recording_start.lock() = None;
-        state.is_processing.store(false, Ordering::SeqCst);
+        state.meeting_mode.store(false, Ordering::SeqCst);
     }
     if let Some(pill) = app_handle.get_webview_window("pill") {
         let _ = pill.hide();

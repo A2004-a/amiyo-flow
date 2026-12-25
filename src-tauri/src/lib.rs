@@ -10,12 +10,12 @@ use audio::AudioEngine;
 use db::Database;
 use parking_lot::Mutex;
 use security::network_audit::NetworkAuditor;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Listener, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 #[derive(Debug, Clone)]
@@ -38,6 +38,12 @@ pub struct AppState {
     pub is_processing: Arc<AtomicBool>,
     pub last_dictation_meta: Arc<Mutex<Option<LastDictationMeta>>>,
     pub hotkey_error: Arc<Mutex<Option<String>>>,
+    /// The active recording is a meeting: no silence auto-stop, no text insertion
+    pub meeting_mode: Arc<AtomicBool>,
+    /// Counts recordings, so delayed work can tell whether a new one has started
+    pub session: Arc<AtomicU64>,
+    /// (paused since, total time paused before that)
+    pub pause_clock: Arc<Mutex<(Option<Instant>, Duration)>>,
 }
 
 pub fn restore_and_focus_window(w: &tauri::WebviewWindow) {
@@ -78,7 +84,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     let app_clone = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app_clone.state::<AppState>();
-                        let _ = commands::start_recording(app_clone.clone(), state).await;
+                        let _ = commands::start_recording(None, app_clone.clone(), state).await;
                     });
                 }
             }
@@ -161,9 +167,33 @@ pub fn run() {
                 is_processing: Arc::new(AtomicBool::new(false)),
                 last_dictation_meta: Arc::new(Mutex::new(None)),
                 hotkey_error: Arc::new(Mutex::new(None)),
+                meeting_mode: Arc::new(AtomicBool::new(false)),
+                session: Arc::new(AtomicU64::new(0)),
+                pause_clock: Arc::new(Mutex::new((None, Duration::ZERO))),
             };
 
             app.manage(state);
+
+            if let Ok(resources) = app.path().resource_dir() {
+                stt::set_bundled_models_dir(resources.join("models"));
+            }
+
+            // Load the speech model now so the first dictation is as quick as the rest
+            #[cfg(target_os = "macos")]
+            {
+                let model = db.get_setting("local_stt_model").unwrap_or_else(|| "base.en".to_string());
+                let custom = db.get_setting("custom_stt_path");
+                std::thread::spawn(move || stt::warmup_engine(&model, custom.as_deref()));
+            }
+
+            // Silence auto-stop is handled here, once. (Each window used to react to it separately.)
+            let vad_handle = app.handle().clone();
+            app.listen_any("amiyo-vad-auto-stop", move |_| {
+                let h = vad_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = commands::stop_recording_and_insert(h.clone(), h.state::<AppState>()).await;
+                });
+            });
 
             let _ = setup_tray(app);
 
@@ -172,7 +202,7 @@ pub fn run() {
                 .unwrap_or_else(|| "Control+Space".to_string());
 
             let last_shortcut_time = std::sync::Arc::new(parking_lot::Mutex::new(
-                std::time::Instant::now() - std::time::Duration::from_secs(5)
+                Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now)
             ));
             let last_shortcut_clone = last_shortcut_time.clone();
 
@@ -197,7 +227,7 @@ pub fn run() {
                                     if !is_rec && !state.is_starting.swap(true, Ordering::SeqCst) {
                                         let h = app_handle.clone();
                                         tauri::async_runtime::spawn(async move {
-                                            let res = commands::start_recording(h.clone(), h.state::<AppState>()).await;
+                                            let res = commands::start_recording(None, h.clone(), h.state::<AppState>()).await;
                                             let s = h.state::<AppState>();
                                             s.is_starting.store(false, Ordering::SeqCst);
                                             if res.is_ok() && !s.hotkey_held.load(Ordering::SeqCst) {
@@ -240,7 +270,7 @@ pub fn run() {
                                 });
                             } else if !state.is_starting.swap(true, Ordering::SeqCst) {
                                 tauri::async_runtime::spawn(async move {
-                                    let _ = commands::start_recording(h.clone(), h.state::<AppState>()).await;
+                                    let _ = commands::start_recording(None, h.clone(), h.state::<AppState>()).await;
                                     h.state::<AppState>().is_starting.store(false, Ordering::SeqCst);
                                 });
                             }
@@ -267,6 +297,12 @@ pub fn run() {
             }
 
             if let Some(main_win) = app.get_webview_window("main") {
+                // Launch at login passes --minimized: stay in the menu bar
+                if std::env::args().any(|a| a == "--minimized") {
+                    let _ = main_win.hide();
+                } else {
+                    let _ = main_win.show();
+                }
                 let main_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -327,6 +363,7 @@ pub fn run() {
             commands::stop_recording_and_insert,
             commands::stop_recording_only,
             commands::test_insert_text,
+            commands::preview_cleanup,
             commands::transcribe_and_clean,
             commands::get_history,
             commands::delete_history_item,
@@ -368,6 +405,15 @@ pub fn run() {
             commands::reset_pill_position,
             commands::download_speech_model
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running AMIYO FLOW application");
+        .build(tauri::generate_context!())
+        .expect("error while running AMIYO FLOW application")
+        .run(|_app, _event| {
+            // Clicking the Dock icon reopens the window after it was closed
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(w) = _app.get_webview_window("main") {
+                    restore_and_focus_window(&w);
+                }
+            }
+        });
 }

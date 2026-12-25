@@ -164,10 +164,10 @@ export const PillWidget: React.FC = () => {
         {state === 'failed' ? (
           <span
             onClick={reset}
-            className="text-[10px] text-rose-400/90 font-medium truncate cursor-pointer hover:underline"
+            className="text-[10px] leading-tight text-rose-300 font-medium line-clamp-3 cursor-pointer hover:underline"
             title={errorMessage || 'Click to clear'}
           >
-            {errorMessage ? (errorMessage.length > 25 ? `${errorMessage.slice(0, 25)}...` : errorMessage) : 'Click to reset'}
+            {errorMessage ? errorMessage : 'Click to reset'}
           </span>
         ) : (
           <AudioVisualizer

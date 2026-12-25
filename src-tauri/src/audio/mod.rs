@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::thread;
 use tauri::{AppHandle, Emitter};
 
+#[cfg(target_os = "macos")]
+pub mod permission;
 pub mod vad;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
@@ -400,7 +402,7 @@ impl AudioEngine {
 
         *self.capture_thread.lock() = Some(handle);
 
-        match init_rx.recv_timeout(std::time::Duration::from_millis(1500)) {
+        match init_rx.recv_timeout(std::time::Duration::from_millis(4000)) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => {
                 self.is_recording.store(false, Ordering::SeqCst);
@@ -451,8 +453,12 @@ impl AudioEngine {
         }
         let mut resampled = resample_linear(&raw_samples, input_rate, target_rate);
 
-        // Acoustic background noise reduction & speech enhancement
-        suppress_background_noise_and_filter(&mut resampled, target_rate);
+        // Whisper invents words ("you", "Thank you.") when given silence, so never send it any
+        if !contains_speech(&resampled, target_rate) {
+            return Ok((Vec::new(), 0));
+        }
+
+        level_volume(&mut resampled);
 
         // Intelligent silence trimming: eliminates 1.5s - 2.5s of dead silence to reduce Whisper latency by ~2x
         let trimmed = trim_trailing_and_leading_silence(&resampled, target_rate);
@@ -463,6 +469,47 @@ impl AudioEngine {
 
         Ok((wav_bytes, sample_count))
     }
+}
+
+/// Raises quiet speech to a normal level and removes the microphone's DC offset, nothing more.
+/// Whisper is trained on noisy speech: gating and pre-emphasis made it mishear more words in every
+/// quiet or noisy condition measured (`cargo run --example accuracy`).
+pub fn level_volume(samples: &mut [f32]) {
+    if samples.is_empty() {
+        return;
+    }
+    let mean = samples.iter().sum::<f32>() / samples.len() as f32;
+    samples.iter_mut().for_each(|s| *s -= mean);
+    // Ignore the loudest 0.1% so one click or key press does not keep the speech quiet
+    let mut levels: Vec<f32> = samples.iter().map(|s| s.abs()).collect();
+    let rank = (levels.len() - 1) * 999 / 1000;
+    let (_, peak, _) = levels.select_nth_unstable_by(rank, f32::total_cmp);
+    let gain = (0.7 / peak.max(1e-6)).min(80.0);
+    samples.iter_mut().for_each(|s| *s = (*s * gain).clamp(-1.0, 1.0));
+}
+
+/// Whether a clip has at least 100 ms of sound that stands out from its own background noise.
+/// Speech varies far more from frame to frame than steady hiss or hum does.
+pub fn contains_speech(samples: &[f32], sample_rate: u32) -> bool {
+    let frame_size = (sample_rate as usize * 20) / 1000;
+    if frame_size == 0 {
+        return false;
+    }
+    let energies: Vec<f32> = samples
+        .chunks_exact(frame_size)
+        .map(|frame| {
+            let mean = frame.iter().sum::<f32>() / frame.len() as f32; // ignore microphone DC offset
+            frame.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / frame.len() as f32
+        })
+        .collect();
+    if energies.is_empty() {
+        return false;
+    }
+    let mut sorted = energies.clone();
+    sorted.sort_by(f32::total_cmp);
+    let noise_floor = sorted[sorted.len() / 10];
+    let threshold = (noise_floor * 4.0).max(5e-7); // at least 0.0007 RMS (-63 dBFS), a soft whisper
+    energies.iter().filter(|&&e| e > threshold).count() >= 5
 }
 
 /// Trims excessive leading and trailing silence to accelerate Whisper STT inference by up to 2x-3x.

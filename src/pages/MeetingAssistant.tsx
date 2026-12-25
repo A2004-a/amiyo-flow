@@ -164,16 +164,18 @@ export const MeetingAssistant: React.FC = () => {
       setMeetingTitle(activeTitle);
     }
 
+    // Set before recording starts, so the rest of the app never treats it as a dictation
+    setIsMeetingRecording(true);
     try {
-      await api.startRecording();
+      await api.startRecording(true);
     } catch (e: any) {
+      setIsMeetingRecording(false);
       setMeetingError(e?.message || String(e) || 'Unable to access microphone for meeting capture.');
       return;
     }
 
     setIsRecording(true);
     setIsPaused(false);
-    setIsMeetingRecording(true);
     setDurationSec(0);
     setLiveNotes('');
     if (timerRef.current) clearInterval(timerRef.current);

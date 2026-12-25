@@ -581,4 +581,14 @@ describe('AMIYO FLOW Frontend Store & Pipeline Tests', () => {
     expect(sttRs).toContain('WindowsApps');
     expect(sttRs).toContain('current_exe()');
   });
+
+  it('never finishes a meeting as a dictation, and opens the Meetings page instead', async () => {
+    useWorkspaceStore.setState({ isMeetingRecording: true, activePage: 'dashboard' });
+    useDictationStore.setState({ state: 'recording' });
+    await useDictationStore.getState().stopRecording();
+    expect(useDictationStore.getState().state).toBe('recording');
+    expect(useWorkspaceStore.getState().activePage).toBe('meeting-assistant');
+    useWorkspaceStore.setState({ isMeetingRecording: false, activePage: 'dashboard' });
+    useDictationStore.getState().reset();
+  });
 });

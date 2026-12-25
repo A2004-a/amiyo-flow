@@ -1,6 +1,9 @@
 // Local On-Device Speech Recognition Engine (whisper.cpp architecture)
 // Operates 100% locally with ZERO external network calls during transcription.
 
+#[cfg(target_os = "macos")]
+pub mod native;
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -25,6 +28,84 @@ static CACHED_PYTHON: Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = Mut
 static CACHED_WHISPER_CLI: Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = Mutex::new(None);
 
 const RUNTIME_CACHE_TTL_SECS: u64 = 60;
+
+/// Speech model shipped inside the macOS app bundle, used until the user downloads another one.
+const BUNDLED_MODEL_ID: &str = "base.en";
+static BUNDLED_MODELS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Tells the engine where the app bundle keeps its built-in models (called once at startup).
+pub fn set_bundled_models_dir(dir: PathBuf) {
+    let _ = BUNDLED_MODELS_DIR.set(dir);
+}
+
+fn is_model_file(path: &Path) -> bool {
+    fs::metadata(path).map(|m| m.is_file() && m.len() > 1024 * 1024).unwrap_or(false)
+}
+
+/// Finds the model file for `model_id`: the user's downloaded copy first, then the bundled one.
+pub fn find_model_file(model_id: &str) -> Option<PathBuf> {
+    let clean = model_id.trim_start_matches("ggml-").trim_end_matches(".bin");
+    let downloaded = get_models_dir().join(format!("ggml-{}.bin", clean));
+    if is_model_file(&downloaded) {
+        return Some(downloaded);
+    }
+    BUNDLED_MODELS_DIR
+        .get()
+        .map(|dir| dir.join(format!("ggml-{}-q5_1.bin", clean)))
+        .filter(|p| is_model_file(p))
+}
+
+/// Picks the model to run: custom path, then the selected model, then the bundled model.
+/// The bundled model only stands in for other English models, since it cannot transcribe anything else.
+fn resolve_model_file(model_name: &str, custom_model_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(custom) = custom_model_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(custom);
+        if is_model_file(&path) {
+            return Some(path);
+        }
+    }
+    find_model_file(model_name).or_else(|| {
+        if model_name.ends_with(".en") {
+            find_model_file(BUNDLED_MODEL_ID)
+        } else {
+            None
+        }
+    })
+}
+
+/// Vocabulary hints for Whisper: the correct spellings (`replacement`), never the misheard forms
+/// (`word`). Whisper imitates its prompt, so listing the mistakes would produce more of them.
+pub fn prompt_terms(dictionary: &[crate::db::DictionaryItem]) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for item in dictionary {
+        let term = item.replacement.trim();
+        if !term.is_empty() && !terms.iter().any(|t| t.eq_ignore_ascii_case(term)) {
+            terms.push(term.to_string());
+        }
+    }
+    terms
+}
+
+/// Whisper copies the style of its prompt, so a bare list of names makes it Write Like This.
+/// An ordinary sentence keeps normal capitals and punctuation.
+pub fn prompt_sentence(terms: &[String]) -> String {
+    if terms.is_empty() {
+        return String::new();
+    }
+    format!("Okay, so I was talking about {}, and then we moved on.", terms.join(", "))
+}
+
+/// Removes markers Whisper emits for non-speech audio, such as "[BLANK_AUDIO]" or "(wind blowing)".
+pub fn strip_non_speech_markers(text: &str) -> String {
+    static MARKERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = MARKERS.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\[[^\]]*\]|\((?:[a-z ]*(?:silence|music|noise|blowing|applause|laughter|laughs|coughs|sighs|inaudible|static|beep|click)[a-z ]*)\)|♪",
+        )
+        .unwrap()
+    });
+    re.replace_all(text, " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// Checks whether an executable name exists in PATH without spawning any subprocess
 fn resolve_in_path(name: &str) -> Option<PathBuf> {
@@ -58,7 +139,7 @@ pub fn invalidate_runtime_cache() {
 
 /// Returns true if a local STT runtime (`whisper-cli` or Python `faster_whisper`) is available.
 pub fn is_local_stt_runtime_available() -> bool {
-    find_local_whisper_cli().is_some() || find_python().is_some()
+    cfg!(target_os = "macos") || find_local_whisper_cli().is_some() || find_python().is_some()
 }
 
 /// Creates a Command that suppresses console window creation on Windows
@@ -77,7 +158,17 @@ pub fn create_silent_command<P: AsRef<std::ffi::OsStr>>(program: P) -> Command {
 }
 
 /// Warms up the local speech engine in the background during recording
-pub fn warmup_engine(model_name: &str) {
+pub fn warmup_engine(model_name: &str, custom_model_path: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    if let Some(model) = resolve_model_file(model_name, custom_model_path) {
+        if let Err(e) = native::warmup(&model) {
+            eprintln!("Speech engine warm-up failed: {}", e);
+        }
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = custom_model_path;
+
     if let Some(python_path) = find_python() {
         let mut guard = WARM_WORKER.lock();
         if guard.is_none() {
@@ -175,8 +266,6 @@ fn is_faster_whisper_model_cached(model_id: &str) -> bool {
 
 /// Enumerate supported on-device Whisper models and their local presence
 pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
-    let dir = get_models_dir();
-
     let models = vec![
         ("tiny.en", "Whisper Tiny (English)", 75, 120, "Fastest local inference (<70ms), optimal for 8GB RAM laptops", "Ultra-Lightweight", 65, "93.2%", "Q5_1 GGML / INT8", vec!["Ultra-Fast", "8GB RAM", "Low Battery"], "39M"),
         ("base.en", "Whisper Base (English)", 142, 210, "Balanced speed and accuracy (~110ms), recommended default", "Balanced (Default)", 110, "95.8%", "Q5_1 GGML / INT8", vec!["Recommended", "High Speed", "Universal"], "74M"),
@@ -192,9 +281,8 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
     models
         .into_iter()
         .map(|(id, name, size, ram, desc, tier, latency, wer, quant, tags, params)| {
-            let filename = format!("ggml-{}.bin", id);
-            let path = dir.join(&filename);
-            let has_ggml = path.exists() && fs::metadata(&path).map(|m| m.len() > 1024 * 1024).unwrap_or(false);
+            let ggml_path = find_model_file(id);
+            let has_ggml = ggml_path.is_some();
             let has_fw = is_faster_whisper_model_cached(id);
             let is_downloaded = has_ggml || has_fw;
 
@@ -205,7 +293,7 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
                 ram_required_mb: ram,
                 description: desc.to_string(),
                 is_downloaded,
-                file_path: if has_ggml {
+                file_path: if let Some(path) = ggml_path {
                     path.to_string_lossy().to_string()
                 } else if has_fw {
                     format!("faster-whisper:{}", id)
@@ -225,6 +313,9 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
 
 /// Downloads official quantized speech models on demand from Hugging Face / ggerganov
 pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
+    if !list_local_speech_models().iter().any(|m| m.id == model_id) {
+        return Err(format!("Unknown speech model '{}'", model_id));
+    }
     let dir = get_models_dir();
     let filename = format!("ggml-{}.bin", model_id);
     let target_path = dir.join(&filename);
@@ -232,7 +323,9 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
 
     // If python with faster-whisper is available, ensure INT8 model is cached locally without blocking Tokio
     let mut fw_cached = false;
-    if let Some(python_path) = find_python() {
+    // (macOS runs GGML models natively, so the Python copy would never be used there).
+    let download_python = if cfg!(target_os = "macos") { None } else { find_python() };
+    if let Some(python_path) = download_python {
         let clean = model_id.trim_start_matches("ggml-").trim_end_matches(".bin").to_string();
         let fw_ok = tokio::task::spawn_blocking(move || {
             let mut cmd = create_silent_command(&python_path);
@@ -260,7 +353,9 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
     };
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
+        // Limit stalls rather than total time: large models take over 10 minutes on slow connections.
+        .connect_timeout(std::time::Duration::from_secs(20))
+        .read_timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Failed to create download client: {}", e))?;
 
@@ -281,26 +376,36 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
         return Err(format!("Model download failed with HTTP status {}", res.status()));
     }
 
-    let mut file = fs::File::create(&part_path)
-        .map_err(|e| format!("Failed to create model temp file: {}", e))?;
-    let mut total_bytes: u64 = 0;
-
-    while let Some(chunk) = res
-        .chunk()
-        .await
-        .map_err(|e| format!("Failed while streaming model download: {}", e))?
-    {
-        file.write_all(&chunk)
-            .map_err(|e| format!("Failed to write model chunk to disk: {}", e))?;
-        total_bytes += chunk.len() as u64;
+    let expected_bytes = res.content_length();
+    let written: Result<u64, String> = async {
+        let mut file = fs::File::create(&part_path)
+            .map_err(|e| format!("Failed to create model temp file: {}", e))?;
+        let mut total_bytes: u64 = 0;
+        while let Some(chunk) = res
+            .chunk()
+            .await
+            .map_err(|e| format!("Failed while streaming model download: {}", e))?
+        {
+            file.write_all(&chunk)
+                .map_err(|e| format!("Failed to write model chunk to disk: {}", e))?;
+            total_bytes += chunk.len() as u64;
+        }
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush model file: {}", e))?;
+        Ok(total_bytes)
     }
-    file.flush()
-        .map_err(|e| format!("Failed to flush model file: {}", e))?;
-    drop(file);
+    .await;
 
-    if total_bytes < 1024 * 1024 {
+    let total_bytes = match written {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&part_path);
+            return Err(e);
+        }
+    };
+    if total_bytes < 1024 * 1024 || expected_bytes.is_some_and(|n| n != total_bytes) {
         let _ = fs::remove_file(&part_path);
-        return Err("Downloaded model file is incomplete or invalid (< 1 MB)".to_string());
+        return Err("The model download was incomplete. Please try again.".to_string());
     }
 
     fs::rename(&part_path, &target_path)
@@ -323,32 +428,50 @@ pub async fn transcribe_audio(
         return Err("Audio payload is empty".to_string());
     }
 
-    let models_dir = get_models_dir();
-    let model_file = if let Some(custom) = custom_model_path {
-        let p = PathBuf::from(custom);
-        if p.exists() {
-            p
-        } else {
-            models_dir.join(format!("ggml-{}.bin", model_name))
-        }
-    } else {
-        models_dir.join(format!("ggml-{}.bin", model_name))
-    };
+    let model_file = resolve_model_file(model_name, custom_model_path);
 
     let mut errors: Vec<String> = Vec::new();
 
+    // macOS: whisper.cpp is built into the app
+    #[cfg(target_os = "macos")]
+    match model_file.clone() {
+        Some(path) => {
+            let language = language.map(str::to_string);
+            let prompt = dictionary_prompt.map(str::to_string);
+            let audio = wav_bytes.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                native::transcribe(&path, &audio, language.as_deref(), prompt.as_deref())
+            })
+            .await
+            .map_err(|e| format!("Speech engine task failed: {}", e))?;
+            match result {
+                Ok(t) => return Ok(t),
+                Err(e) => {
+                    eprintln!("Built-in speech engine failed: {}", e);
+                    errors.push(e);
+                }
+            }
+        }
+        None => {
+            return Err(format!(
+                "Speech model '{}' is not downloaded yet. Download it in Local AI Models, or select another model.",
+                model_name
+            ));
+        }
+    }
+
     // 1. If a physical local whisper-cli binary is available on the machine, run native inference
     if let Some(cli_path) = find_local_whisper_cli() {
-        if model_file.exists() {
-            match run_local_whisper_cli(&cli_path, &model_file, &wav_bytes, language, dictionary_prompt).await {
-                Ok(t) => return Ok(t.trim().to_string()),
+        if let Some(model_file) = model_file.as_ref() {
+            match run_local_whisper_cli(&cli_path, model_file, &wav_bytes, language, dictionary_prompt).await {
+                Ok(t) => return Ok(strip_non_speech_markers(&t)),
                 Err(e) => {
                     eprintln!("Local whisper-cli failed: {}", e);
                     errors.push(e);
                 }
             }
         } else {
-            errors.push(format!("GGML model file not found at {}", model_file.display()));
+            errors.push(format!("GGML model file for '{}' not found", model_name));
         }
     }
 
@@ -804,7 +927,8 @@ fn find_local_whisper_cli() -> Option<PathBuf> {
     let candidate_names = if cfg!(windows) {
         vec!["whisper-cli.exe", "whisper.exe", "main.exe"]
     } else {
-        vec!["whisper-cli", "whisper", "main"]
+        // Not "whisper" or "main": on macOS/Linux those are usually unrelated programs.
+        vec!["whisper-cli"]
     };
 
     let home = get_user_home();
@@ -903,9 +1027,8 @@ fn run_local_whisper_cli_blocking(
         .arg("-nt"); // no timestamps
 
     if let Some(lang) = language {
-        if lang != "auto" && !lang.is_empty() {
-            cmd.arg("-l").arg(lang);
-        }
+        // whisper-cli assumes English unless told otherwise, so "auto" must be passed explicitly
+        cmd.arg("-l").arg(if lang.is_empty() { "auto" } else { lang });
     }
 
     if let Some(prompt) = dictionary_prompt {

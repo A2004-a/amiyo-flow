@@ -765,9 +765,9 @@ fn test_chatgpt_interface_and_claude_phonetic_recognition() {
     assert!(res.contains("Hey Claude"));
     assert!(res.contains("ChatGPT-like interface"));
 
-    // 2. Verify "i won't build" when spoken in context converts to "I want to build"
+    // 2. "won't" must never be turned into its opposite, "want to"
     let res2 = heuristic_cleanup("i won't build a chatgpt like application");
-    assert!(res2.contains("I want to build a ChatGPT-like application"));
+    assert!(res2.contains("I won't build a ChatGPT-like application"));
 
     // 3. Verify creator name variants in speech: "omyagurai", "ineira", "omegra"
     assert!(heuristic_cleanup("my name is omyagurai").contains("Amiyo Garai"));
@@ -967,10 +967,9 @@ fn test_expanded_irritation_words_and_developer_homophones() {
     assert!(!t3.contains("let me think"));
     assert!(!t3.contains("and stuff like that"));
 
-    // 4. Verify stutter word deduplication: that that -> that, and and -> and
+    // 4. Verify stutter word deduplication: and and -> and ("that that is true" is correct English)
     let t4 = heuristic_cleanup("we know that that is true and and we can deploy");
-    assert!(t4.contains("that is true and we can deploy"));
-    assert!(!t4.contains("that that"));
+    assert!(t4.contains("that that is true and we can deploy"));
     assert!(!t4.contains("and and"));
 
     // 5. Verify conjunction pause comma cleanup
@@ -1479,7 +1478,7 @@ fn test_image2_ai_agents_deepseek_and_biquad_noise_cancellation() {
     assert!(!cleaned.contains("build-a"), "Must not contain hyphenated stutter 'build-a': got '{}'", cleaned);
     assert!(cleaned.contains("the main target is to build one of the AI agents"), "Must properly format 'the main target is to build one of the AI agents': got '{}'", cleaned);
     assert!(cleaned.ends_with('?'), "Question must end with '?': got '{}'", cleaned);
-    assert!(cleaned.contains(". Can you build this?"), "Interrogative clause must be punctuated cleanly: got '{}'", cleaned);
+    assert!(cleaned.contains(", can you build this?"), "Interrogative clause must be punctuated cleanly: got '{}'", cleaned);
 
     // 3. 5-word repeat deduplication & hyphen stumble
     let repeat_5 = "we need to build the we need to build the production system";

@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Minus, Square, Copy, X, Mic } from 'lucide-react';
-import { isTauri, api } from '../../lib/tauri';
+import { isTauri, isMac, api } from '../../lib/tauri';
 import { useDictationStore } from '../../stores/useDictationStore';
 
 export const TitleBar: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
   const { state } = useDictationStore();
+  // macOS draws its own close/minimize/zoom buttons over the left side of this bar
+  const nativeControls = isTauri() && isMac();
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -79,7 +81,7 @@ export const TitleBar: React.FC = () => {
   };
 
   return (
-    <header className="h-10 w-full flex items-center justify-between px-3 bg-[#080C14] border-b border-slate-800/80 select-none z-50 text-xs font-medium text-slate-300">
+    <header className={`h-10 w-full flex items-center justify-between ${nativeControls ? 'pl-20 pr-3' : 'px-3'} bg-[#080C14] border-b border-slate-800/80 select-none z-50 text-xs font-medium text-slate-300`}>
       {/* Left: Branding & Status */}
       <div data-tauri-drag-region className="flex items-center gap-2.5 titlebar-drag">
         <img
@@ -91,7 +93,7 @@ export const TitleBar: React.FC = () => {
           AMIYO <span className="text-cyan-400">FLOW</span>
         </span>
         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-400 border border-cyan-500/20 font-mono pointer-events-none">
-          v1.0.9
+          v1.1.2
         </span>
 
         {/* Global Live Dictation Status */}
@@ -112,12 +114,11 @@ export const TitleBar: React.FC = () => {
       {/* Middle: Drag area */}
       <div
         data-tauri-drag-region
-        onDoubleClick={handleMaximize}
         className="flex-1 h-full mx-4 titlebar-drag cursor-default"
       />
 
       {/* Right: Window Controls */}
-      <div
+      {!nativeControls && <div
         className="flex items-center space-x-1 titlebar-no-drag z-50 pointer-events-auto"
         data-tauri-drag-region="false"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -171,7 +172,7 @@ export const TitleBar: React.FC = () => {
         >
           <X className="w-3.5 h-3.5 pointer-events-none" />
         </button>
-      </div>
+      </div>}
     </header>
   );
 };

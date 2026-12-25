@@ -161,7 +161,7 @@ pub async fn clean_transcript_with_options(
     let styled_text = if spoken_style.as_deref() == Some("AI Prompt") {
         engineer_structured_prompt_offline(&after_snippets)
     } else {
-        apply_style_formatting(&after_snippets, target_style, target_app)
+        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app)
     };
 
     // Step 5: If user enabled local llama.cpp model and binary is installed locally, run GGUF model
@@ -321,7 +321,7 @@ pub async fn clean_transcript_routed_full(
     let styled_baseline = if spoken_style.as_deref() == Some("AI Prompt") {
         engineer_structured_prompt_offline(&after_snippets)
     } else {
-        apply_style_formatting(&after_snippets, target_style, target_app)
+        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app)
     };
 
     // Step 5: Resolve Route
@@ -481,7 +481,7 @@ fn find_local_llama_cli() -> Option<PathBuf> {
     let candidate_names = if cfg!(windows) {
         vec!["llama-cli.exe", "llama.exe", "main.exe"]
     } else {
-        vec!["llama-cli", "llama", "main"]
+        vec!["llama-cli"]
     };
 
     let home = get_user_home();
@@ -740,6 +740,12 @@ pub fn apply_spoken_edit_commands(input: &str) -> String {
         let is_all = caps.get(1).is_some();
         let target = caps.get(2).unwrap().as_str().trim().to_string();
         let replacement = caps.get(3).unwrap().as_str().trim().to_string();
+        // "The button is blue, change the button to green" is an instruction to write down, not an edit
+        let names_a_thing = matches!(first_word(&target).as_str(), "the" | "this" | "that" | "my" | "our" | "your" | "it" | "a" | "an");
+        let was_said = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&target))).is_ok_and(|re| re.is_match(&text[..match_start]));
+        if names_a_thing || !was_said {
+            break;
+        }
 
         commands.push((is_all, target, replacement));
         text = text[..match_start].trim().to_string();
@@ -777,10 +783,63 @@ pub fn apply_spoken_edit_commands(input: &str) -> String {
     text
 }
 
+fn bare(word: &str) -> String {
+    word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+}
+
+fn first_word(text: &str) -> String {
+    text.split_whitespace().next().map(bare).unwrap_or_default()
+}
+
+fn last_word(text: &str) -> String {
+    text.split_whitespace().next_back().map(bare).unwrap_or_default()
+}
+
+fn is_number_word(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit())
+        || word.split('-').all(|part| {
+            matches!(
+                part,
+                "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight" | "nine" | "ten"
+                    | "eleven" | "twelve" | "thirteen" | "fourteen" | "fifteen" | "sixteen" | "seventeen"
+                    | "eighteen" | "nineteen" | "twenty" | "thirty" | "forty" | "fifty" | "sixty" | "seventy"
+                    | "eighty" | "ninety" | "hundred" | "thousand" | "million" | "billion"
+            )
+        })
+}
+
+/// What kind of value a word is, so a correction only replaces like with like.
+fn value_kind(word: &str) -> Option<&'static str> {
+    match word {
+        "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday" | "today" | "tomorrow" | "tonight" => Some("day"),
+        "january" | "february" | "march" | "april" | "june" | "july" | "august" | "september" | "october" | "november" | "december" => Some("month"),
+        w if is_number_word(w) => Some("number"),
+        _ => None,
+    }
+}
+
+/// `replace_all` that can look at the text before and after each match and decline it.
+fn replace_if(re: &Regex, text: &str, replacement: &str, accept: impl Fn(&str, &str) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let m = caps.get(0).unwrap();
+        out.push_str(&text[last..m.start()]);
+        if accept(&text[..m.start()], &text[m.end()..]) {
+            caps.expand(replacement, &mut out);
+        } else {
+            out.push_str(m.as_str());
+        }
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
 /// Resolves pivot phrase backtrack in spoken self-corrections
 /// e.g. "i try to build chatgpt like application using rea no chatgpt like application"
 /// -> Finds "chatgpt like" in the preceding text, discards the digression, and splices the correction.
-pub fn resolve_pivot_backtrack(before: &str, replacement: &str) -> Option<String> {
+pub fn resolve_pivot_backtrack(before: &str, replacement: &str, min_pivot: usize) -> Option<String> {
     let before_trimmed = before.trim();
     let repl_trimmed = replacement.trim();
     if before_trimmed.is_empty() || repl_trimmed.is_empty() {
@@ -796,7 +855,7 @@ pub fn resolve_pivot_backtrack(before: &str, replacement: &str) -> Option<String
 
     // Check for 3-word, 2-word, or 1-word pivot matches
     let max_len = 3.min(repl_words.len()).min(before_words.len());
-    for pivot_len in (1..=max_len).rev() {
+    for pivot_len in (min_pivot..=max_len).rev() {
         let pivot_tokens: Vec<String> = repl_words[..pivot_len]
             .iter()
             .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
@@ -913,7 +972,7 @@ pub fn strip_mid_sentence_regreeting_restart(input: &str) -> String {
     static RESTART_RE: OnceLock<Regex> = OnceLock::new();
     let restart_re = RESTART_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^.*?\b(?:and\s+I\s+try\s+to|and\s+I\s+want\s+to|and\s+I|so\s+I|but\s+I|and\s+then|then|wait|no\s+wait)\s+((?:hey|hi|hello|welcome)\b.*)$"
+            r"(?i)^(?:hey|hi|hello)\b.*?\b(?:and\s+I\s+try\s+to|and\s+I\s+want\s+to|and\s+I|so\s+I|but\s+I|and\s+then|then|wait|no\s+wait)\s+((?:hey|hi|hello|welcome)\b.*)$"
         ).unwrap()
     });
     if let Some(caps) = restart_re.captures(input) {
@@ -974,7 +1033,7 @@ pub fn heuristic_cleanup_full_with_app(
     // 0a. Pre-greeting cleaner: strips throat clearing, coughs, warmup stutters before assistant greetings
     let pre_greeting_re = PRE_GREETING_RE.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:\s*[,.]*\s*(?:and|so|well|een|aam|ehn|uhn|ehm|um|uh|nu|na|erm|ah|aa|aah|ahh|amiyo|garai|omiya|omiyaya|omiyo|omi|testing|mic|hello|hi|one\s+two|one\s+two\s+three|mic\s+check|check\s+check|sound\s+check|mic\s+testing|sound\s+testing|test\s+test)+\s*[,.]*)+\s*(?:omi)?\s*(hey\s+claude|hi\s+claude|hello\s+claude|claude|head[- ]plot|hate[- ]plot|heck[- ]plot|hey\s+opencode|hi\s+opencode|hello\s+opencode|opencode|hey\s+open\s+code|open\s+code|hey\s+open\s+port|open\s+port|hey\s+chatgpt|hi\s+chatgpt|hello\s+chatgpt|chatgpt)\b"
+            r"(?i)^(?:\s*[,.]*\s*(?:and|so|well|een|aam|ehn|uhn|ehm|um|uh|nu|na|erm|ah|aa|aah|ahh|amiyo|garai|omiya|omiyaya|omiyo|omi|testing|mic|one\s+two|one\s+two\s+three|mic\s+check|check\s+check|sound\s+check|mic\s+testing|sound\s+testing|test\s+test)+\s*[,.]*)+\s*(?:omi)?\s*(hey\s+claude|hi\s+claude|hello\s+claude|claude|head[- ]plot|hate[- ]plot|heck[- ]plot|hey\s+opencode|hi\s+opencode|hello\s+opencode|opencode|hey\s+open\s+code|open\s+code|hey\s+open\s+port|hey\s+chatgpt|hi\s+chatgpt|hello\s+chatgpt|chatgpt)\b"
         ).unwrap()
     });
     if let Some(caps) = pre_greeting_re.captures(&text) {
@@ -986,21 +1045,25 @@ pub fn heuristic_cleanup_full_with_app(
     // 0b. Pre-normalize compound developer terms and acoustic homophones before filler stripping
     let pre_homophones = PRE_HOMOPHONES.get_or_init(|| {
         let raw = [
-            // Image 2 Acoustic Homophones: "head-plot" -> "Hey Claude", "charging device" -> "ChatGPT-like service", "DPC Kermit" -> "DeepSeek"
+            // Only in contexts where the literal reading makes no sense
+            (r"\b(?i)build\s+my\s+own\s+charging\s+device\b", "build my own ChatGPT-like service"),
+            (r"\b(?i)but\s+main\s+target\s+is\b", "but the main target is"),
+            (r"\b(?i)hey,?\s+open\s+(?:port|cord|court|cot|coat|cold|card)\b", "Hey OpenCode"),
+            (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
+            (r"\b(?i)what's\s+up\s+(web|app|group|chat|call|status)\b", "WhatsApp $1"),
+            (r"\b(?i)what\s+each\s+other\s+works\b", "how each works"),
+            (r"\b(?i)write\s+the\s+tags\s+and\s+anything\b", "write the text and anything"),
+            (r"\b(?i)powerpoint,?\s+excel\b", "PowerPoint, Excel"),
+            (r"\b(?i)windows\s+(desktop|laptop|pc|computer|app|installer|server)\b", "Windows $1"),
+            (r"\b(?i)and\s+shell\s+(deploy|be|do|go|come|make|send|call|take|get|have)\b", "and she'll $1"),
+            (r"^(?i)lets\b", "Let's"),
             (r"\b(?i)(?:and\s+)?head[- ]plot\b", "Hey Claude"),
             (r"\b(?i)(?:and\s+)?hate[- ]plot\b", "Hey Claude"),
             (r"\b(?i)(?:and\s+)?heck[- ]plot\b", "Hey Claude"),
             (r"\b(?i)(?:and\s+)?head\s+plot\b", "Hey Claude"),
             (r"\b(?i)head[- ]plot\b", "Hey Claude"),
             (r"\b(?i)head\s+plot\b", "Hey Claude"),
-            (r"\b(?i)(?:my\s+own\s+)?charging\s+device\b", "my own ChatGPT-like service"),
-            (r"\b(?i)charging\s+device\b", "ChatGPT-like service"),
             (r"\b(?i)chargey\s+device\b", "ChatGPT-like service"),
-            (r"\b(?i)charging\s+app\b", "ChatGPT app"),
-            (r"\b(?i)charging\s+interface\b", "ChatGPT-like interface"),
-            (r"\b(?i)charging\s+service\b", "ChatGPT service"),
-            (r"\b(?i)charging\s+agent\b", "ChatGPT agent"),
-            (r"\b(?i)charging\s+model\b", "ChatGPT model"),
             (r"\b(?i)is\s+the\s+build-a\b", "is to build"),
             (r"\b(?i)is\s+the\s+build\s+a\b", "is to build"),
             (r"\b(?i)the\s+build-a\b", "to build a"),
@@ -1012,24 +1075,15 @@ pub fn heuristic_cleanup_full_with_app(
             (r"\b(?i)DPC\s+Kermit\b", "DeepSeek"),
             (r"\b(?i)(?:like\s+)?dpc\s+kermit\b", "like DeepSeek"),
             (r"\b(?i)dpc\s+kermit\b", "DeepSeek"),
-            (r"\b(?i)DPC\b", "DeepSeek"),
             (r"\b(?i)deep\s+seek\s+coder\b", "DeepSeek Coder"),
             (r"\b(?i)deep\s+seek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deepseek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deep\s+seek\b", "DeepSeek"),
             (r"\b(?i)deepseek\b", "DeepSeek"),
-            (r"\b(?i)main\s+target\s+is\b", "the main target is"),
-            (r"\b(?i)I\s+try\s+to\s+build\b", "I want to build"),
-            (r"\b(?i),\s+can\s+you\s+([a-zA-Z\s]+(?:\?|$))", ". Can you $1"),
-            (r"\b(?i)(?:hey\s+)?open\s+port\b", "Hey OpenCode"),
-            (r"\b(?i)open\s+port\b", "OpenCode"),
             (r"\b(?i)open\s+code\b", "OpenCode"),
             (r"\b(?i)open-code\b", "OpenCode"),
-            (r"\b(?i)(?:hey\s+)?open\s+(?:cord|court|cot|coat|cold|card)\b", "Hey OpenCode"),
             (r"\b(?i)hey\s*,\s*welcome\s+claude\b", "Hey OpenCode"),
             (r"\b(?i)welcome\s+claude\b", "OpenCode"),
-            (r"\b(?i)hey\s*,\s*i'm\s+claude\b", "Hey OpenCode"),
-            (r"\b(?i)hey\s+i'm\s+claude\b", "Hey OpenCode"),
             (r"\b(?i)i'm\s+claude\s*,\s*my\s+name\s+is\b", "Hey OpenCode, my name is"),
             (r"\b(?i)opencode\b", "OpenCode"),
             (r"\b(?i)i'm\s+a\s+child\s+of\s+built-in\s+system\b", "I try to build a system"),
@@ -1039,9 +1093,7 @@ pub fn heuristic_cleanup_full_with_app(
             (r"\b(?i)(?:k-a-b-o|k\s+a\s+b\s+o)\b", "keyboard"),
             (r"\b(?i)(?:what|which)\s+talks\s+we've\s+done\b", "what tasks we've done"),
             (r"\b(?i)talks\s+we've\s+done\b", "tasks we've done"),
-            (r"\b(?i)what\s+each\s+other\s+works\b", "how each works"),
             (r"\b(?i)write\s+the\s+tags\s+and\s+anything\b", "write the text and anything"),
-            (r"\b(?i)write\s+the\s+tags\b", "write the text"),
             (r"\b(?i)a\s+word-like\s+app\b", "a Word-like app"),
             (r"\b(?i)word-like\s+app\b", "Word-like app"),
             (r"\b(?i)word\s+like\s+app\b", "Word-like app"),
@@ -1053,22 +1105,17 @@ pub fn heuristic_cleanup_full_with_app(
             (r"\b(?i)you\s+tube\b", "YouTube"),
             (r"\b(?i)(?:pie\s+thon|py\s+thon)\b", "Python"),
             (r"\b(?i)pool\s+requests?\b", "pull request"),
-            (r"\b(?i)front\s+end\b", "frontend"),
-            (r"\b(?i)back\s+end\b", "backend"),
             (r"\b(?i)full\s+stack\b", "full-stack"),
             (r"\b(?i)open\s+source\b", "open-source"),
             (r"\b(?i)micro\s+soft\b", "Microsoft"),
             (r"\b(?i)power\s+point\b", "PowerPoint"),
             (r"\b(?i)(?:ex\s+cel|ex\s+cell)\b", "Excel"),
-            (r"\b(?i)out\s+look\b", "Outlook"),
             (r"\b(?i)how\s+(?:the\s+)?what's\s+up\s+works\b", "how WhatsApp works"),
             (r"\b(?i)(?:the\s+)?what's\s+up\s+works\b", "WhatsApp works"),
             (r"\b(?i)what's\s+up\s+and\s+creative\b", "WhatsApp and creative"),
-            (r"\b(?i)\bwhat's\s+up\s+(?:web|app|group|chat|call|status)\b", "WhatsApp $1"),
             (r"\b(?i)creative\s*,\s*overall\b", "creative overall"),
             (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
             (r"\b(?i)microsoft\s+osu\b", "Microsoft Office"),
-            (r"\b(?i)osu\s+system\b", "Office system"),
             // Operating System names & phonetic Whisper normalizations (before single-token I/OS rewrites)
             (r"\b(?i)mac\s+os\s+x\b", "macOS"),
             (r"\b(?i)(?:mac|mack)\s+o\s*\.?\s*s\b", "macOS"),
@@ -1135,63 +1182,59 @@ pub fn heuristic_cleanup_full_with_app(
 
     // 1. Spoken self-corrections (Card 3: "no wait...", "or rather...", "make that...", "scratch that...", "I mean...", pivot backtracks)
     if remove_corrections {
+        // Phrases that only ever announce a correction act anywhere. Phrases that are also ordinary
+        // speech ("I would rather...", "I mean what I say") act only when set off by punctuation.
         let self_correction_regex = SELF_CORRECTION_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)\b(?:wait let me start over|let me start over|start over|scratch all that|scratch the last sentence|cancel that|actually what I meant was|actually scratch that|sorry scratch that|correction please|correction|I meant to say|I mean to say|no no wait|no no no|no no|no wait make it|no make that|wait make that|no wait|scratch that last word|scratch that|sorry I meant|actually no|wait no|no sorry|sorry no|oops I meant|whoops|oops|my bad|or rather|rather|let me rephrase|wait let me rephrase|let me change that to|replace that with|strike that|disregard that|I mean)[,\s]+(.+)"
+                r"(?i)(?:[,.;—-]\s*(?P<weak>sorry,? I meant|oops,? I meant|correction|I meant to say|I mean to say|no no|sorry no|no sorry|actually no|wait no|whoops|oops|my bad|disregard that|let me change that to|replace that with|sorry)[,.\s]+|\b(?P<strong>(?:wait,? )?let me start over|scratch all that|scratch the last sentence|actually what I meant was|actually scratch that|sorry scratch that|correction please|no,? no,? wait|no,? wait,? make (?:it|that)|no,? make that|wait,? make that|no,? wait|scratch that last word|scratch that|sorry,? I meant|oops,? I meant|or rather|(?:wait,? )?let me rephrase|strike that)\b[,.\s]*)(?P<rest>\S.*)$"
             ).unwrap()
         });
 
         for _ in 0..5 {
-            if let Some(caps) = self_correction_regex.captures(&text) {
-                let replacement = caps.get(1).unwrap().as_str().trim();
-                let full_match = self_correction_regex.find(&text).unwrap();
-                let trigger = text[full_match.start()..full_match.start() + caps.get(0).unwrap().as_str().len() - replacement.len()].to_lowercase();
-                let before = text[..full_match.start()].trim();
+            let Some(caps) = self_correction_regex.captures(&text) else { break };
+            let trigger = caps.name("weak").or(caps.name("strong")).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+            let replacement = caps["rest"].trim().to_string();
+            let before = text[..caps.get(0).unwrap().start()].trim().trim_end_matches([',', ';', '—']).trim().to_string();
+            let next = first_word(&replacement);
+            let previous = last_word(&before);
 
-                let is_full_restart = trigger.contains("start over")
-                    || trigger.contains("scratch all that")
-                    || trigger.contains("delete all that")
-                    || trigger.contains("clear that")
-                    || trigger.contains("cancel that");
+            // "there is no wait time", "we have no wait": the literal noun
+            if trigger == "no wait"
+                && (matches!(next.as_str(), "time" | "times" | "list" | "period" | "for" | "at" | "until")
+                    || matches!(previous.as_str(), "is" | "was" | "has" | "have" | "had" | "with" | "be"))
+            {
+                break;
+            }
+            // "sorry" alone is usually an apology; it corrects only a value ("at five, sorry, six")
+            if trigger == "sorry" && (value_kind(&next).is_none() || value_kind(&next) != value_kind(&previous)) {
+                break;
+            }
 
-                if is_full_restart {
-                    text = replacement.to_string();
-                } else if let Some(pivot_resolved) = resolve_pivot_backtrack(before, replacement) {
-                    text = pivot_resolved;
-                } else {
-                    let before_words: Vec<&str> = before.split_whitespace().collect();
-                    let repl_words: Vec<&str> = replacement.split_whitespace().collect();
-
-                    if before_words.len() >= 2 && !repl_words.is_empty() {
-                        let shares_start = before_words.first().map(|w| w.to_lowercase()) == repl_words.first().map(|w| w.to_lowercase());
-                        if !shares_start {
-                            let prefix = before_words[..before_words.len() - 1].join(" ");
-                            text = format!("{} {}", prefix, replacement);
-                        } else {
-                            text = replacement.to_string();
-                        }
-                    } else {
-                        text = replacement.to_string();
-                    }
-                }
+            text = if trigger.contains("start over") || trigger.contains("scratch all that") || before.is_empty() {
+                replacement
+            } else if let Some(resolved) = resolve_pivot_backtrack(&before, &replacement, 1) {
+                resolved
             } else {
-                // Check for bare 'no' pivot backtrack: e.g. "application using rea no chatgpt like application"
-                let bare_no_re = BARE_NO_RE.get_or_init(|| {
-                    Regex::new(r"(?i)(?:,\s*no[,\s]+|\s+no[,\s]+)(.+)").unwrap()
-                });
-                if let Some(caps) = bare_no_re.captures(&text) {
-                    let replacement = caps.get(1).unwrap().as_str().trim();
-                    let full_match = bare_no_re.find(&text).unwrap();
-                    let before = text[..full_match.start()].trim();
-
-                    if let Some(pivot_resolved) = resolve_pivot_backtrack(before, replacement) {
-                        text = pivot_resolved;
-                    } else {
-                        break;
-                    }
+                let before_words: Vec<&str> = before.split_whitespace().collect();
+                let same_kind = value_kind(&next).is_some() && value_kind(&next) == value_kind(&previous);
+                if first_word(&before) == next || before_words.len() < 2 {
+                    replacement
+                } else if same_kind || replacement.split_whitespace().count() <= 2 {
+                    format!("{} {}", before_words[..before_words.len() - 1].join(" "), replacement)
                 } else {
-                    break;
+                    // Unclear what is being corrected: keep every word rather than guess
+                    format!("{}, {}", before, replacement)
                 }
+            };
+        }
+
+        // Bare "no" backtrack: "using rea no chatgpt like application". Needs two repeated words,
+        // otherwise "we have time but no time to waste" would lose its "no".
+        let bare_no_re = BARE_NO_RE.get_or_init(|| Regex::new(r"(?i),?\s+no[,\s]+(.+)").unwrap());
+        if let Some(caps) = bare_no_re.captures(&text) {
+            let before = text[..caps.get(0).unwrap().start()].trim();
+            if let Some(resolved) = resolve_pivot_backtrack(before, caps[1].trim(), 2) {
+                text = resolved;
             }
         }
     }
@@ -1200,37 +1243,69 @@ pub fn heuristic_cleanup_full_with_app(
     if remove_fillers {
         let filler_patterns = FILLER_REGEXES.get_or_init(|| {
             let raw = [
-                // Search-for-words, phrasing & hesitation queries
-                r"(?i)\b(?:what\s+else\s+is\s+there\s*,\s*like\s+what|what\s+else\s+is\s+there|like\s+what\s+is\s+there)\b,?",
-                r"(?i)\b(?:what\s+I\s+mean\s+to\s+say|what\s+I'm\s+saying\s+is|what\s+I\s+meant\s+to\s+say|what\s+I\s+wanted\s+to\s+say|I\s+was\s+gonna\s+say)\b,?",
-                r"(?i)\b(?:how\s+do\s+you\s+say|how\s+can\s+I\s+say|how\s+to\s+say|how\s+should\s+I\s+put\s+it|what\s+do\s+you\s+call\s+it|what\s+is\s+it\s+called|what's\s+it\s+called|what\s+was\s+it\s+called|what\s+was\s+it)\b,?",
-                r"(?i)\b(?:if\s+you\s+get\s+what\s+I\s+mean|if\s+you\s+know\s+what\s+I\s+mean)\b,?",
-                // Thinking & vocal pause hesitations
-                r"(?i)\b(?:let's\s+see|let\s+me\s+see|let\s+me\s+think|lemme\s+see|(?:wait\s+)?what\s+was\s+I\s+saying|where\s+was\s+I|what\s+was\s+that)\b,?",
-                r"(?i)\b(?:give\s+me\s+a\s+second|give\s+me\s+a\s+sec|give\s+me\s+a\s+minute|give\s+me\s+a\s+moment|just\s+a\s+second|just\s+a\s+moment|just\s+a\s+sec|one\s+second|one\s+sec|one\s+moment)\b,?",
-                r"(?i)\b(?:wait\s+a\s+minute|wait\s+a\s+second|wait\s+a\s+sec|wait\s+wait\s+wait|wait\s+wait|hold\s+on\s+a\s+second|hold\s+on\s+a\s+sec|hold\s+on)\b,?",
-                // Vagueness tails & trailing fillers
-                r"(?i)\b(?:and\s+things\s+like\s+that|and\s+that\s+sort\s+of\s+thing|and\s+so\s+on\s+and\s+so\s+forth|and\s+so\s+on|and\s+stuff\s+like\s+that|and\s+all\s+that\s+stuff|and\s+all\s+of\s+that|and\s+all\s+that|or\s+something\s+like\s+that|or\s+something|or\s+whatever\s+it\s+is|or\s+whatever)\b,?",
+                r"(?i)\bwhat\s+else\s+is\s+there\s*,\s*like\s+what\b,?",
+                r"(?i)\b(?:what\s+was\s+I\s+saying|where\s+was\s+I\s+going\s+with\s+this|you\s+know\s+what\s+I(?:'m|\s+am)\s+saying|if\s+you\s+(?:get|know)\s+what\s+I\s+mean)\b,?",
                 r"(?i)\bload\s*,?\s*plug\s*,?\s*closely\b,?",
-                r"(?i)\b(?:no no wait|no no no|no no)\b,?",
+                r"(?i)\bbasically\b,?",
                 // Regional slang particles (Hinglish/Bengali/South Asian conversational markers)
-                r"(?i)\b(?:bhaiya|bhai|accha\s+accha|accha|matlab\s+ki|matlab|na\s+re|arrey\s+re|arrey|arre\s+yaar|arre|yaar|toh\s+phir|toh|ki\s+na|mane|suno|dekho|samjhe\s+na|thik\s+ache|thik\s+thak|ekta\s+kotha|bolchi|bolo|shono|aro\s+ekta|ar\s+ki|ar\s+ki\s+bolbo)\b,?",
-                // Hesitation syllables & combined stutter tokens
-                r"(?i)\b(?:um\s+aa|aa\s+um|um\s+uh|uh\s+um|er\s+um|um\s+er|aa\s+nu|nu\s+aa|nu\s+na|na\s+nu|nu\s+nu|na\s+na)\b,?",
-                r"(?i)\b(?:een|aam|ehm|ehn|uhn|omiyaya|ahem|uh-huh|mhm|mm-hmm|nuh-uh|hmph)\b,?",
-                r"(?i)\b(um+|uh+|erm+|ah+|aa+|aah+|ahh+|nu+|na+|umm+|uhh+|er+|hmm+|uhm+|em+|ohh+|ooh+|huh+|heh+)\b,?",
-                // Common conversational fillers & discourse markers
-                r"(?i)\b(?:and\s+)?I'm\s+like\b,?",
-                r"(?i)\b(?:and\s+)?I\s+was\s+like\b,?",
-                r"(?i)\b(?:ahem|cough|gasp|sigh|throat-clear)\b,?",
-                r"(?i)\b(you know what I mean|you know what I'm saying|you know|basically like|literally like|basically|actually|literally|sort of like|kind of like|sort of|kind of|more or less|so yeah|like I mean|like I said|as I said|to be honest|honestly speaking|honestly|frankly|in other words|as in|truth be told|at the end of the day|for what it's worth|in a way|in a sense|so to speak|needless to say|as it were|if you will|anyway so|anyways so)\b,?",
+                r"(?i)\b(?:bhaiya|bhai|accha\s+accha|accha|matlab\s+ki|na\s+re|arrey\s+re|arrey|arre\s+yaar|arre|yaar|toh\s+phir|toh|ki\s+na|suno|dekho|samjhe\s+na|thik\s+ache|thik\s+thak|ekta\s+kotha|bolchi|bolo|shono|aro\s+ekta|ar\s+ki\s+bolbo|ar\s+ki)\b,?",
+                // Hesitation syllables
+                r"(?i)\b(?:een|aam|ehm|ehn|uhn|omiyaya|ahem|mhm|mm-hmm|hmph)\b,?",
+                r"(?i)\b(?:um+|uh+|erm+|ah+|aa+h*|nu+|na+|er+|hmm+|uhm+|ohh+|ooh+|heh+)\b,?",
             ];
             raw.into_iter().filter_map(|p| Regex::new(p).ok()).collect()
         });
-
         for re in filler_patterns {
-            text = re.replace_all(&text, "").to_string();
+            // A filler between two commas takes both with it: "to, uh, deploy" -> "to deploy"
+            let mut out = String::with_capacity(text.len());
+            let mut last = 0;
+            for m in re.find_iter(&text) {
+                let kept = &text[last..m.start()];
+                out.push_str(if m.as_str().ends_with(',') { kept.trim_end().trim_end_matches(',') } else { kept });
+                last = m.end();
+            }
+            out.push_str(&text[last..]);
+            text = out;
         }
+
+        // These phrases carry meaning inside a sentence ("you know the answer", "what kind of"), so they
+        // are fillers only when set off by commas, or when the text has no punctuation to go by.
+        static ASIDE_RE: OnceLock<Regex> = OnceLock::new();
+        let aside_re = ASIDE_RE.get_or_init(|| {
+            Regex::new(r"(?i)\b(?:what\s+I\s+(?:mean|meant|wanted)\s+to\s+say|what\s+I'm\s+saying\s+is|I\s+was\s+gonna\s+say|how\s+do\s+you\s+say|how\s+can\s+I\s+say|how\s+should\s+I\s+put\s+it|what\s+do\s+you\s+call\s+it|what(?:'s|\s+is|\s+was)\s+it\s+called|let's\s+see|let\s+me\s+see|let\s+me\s+think|lemme\s+see|give\s+me\s+a\s+sec(?:ond)?|hold\s+on\s+a\s+sec(?:ond)?|(?:and\s+)?I'm\s+like|(?:and\s+)?I\s+was\s+like|you\s+know\s+what\s+I\s+mean|you\s+know|I\s+mean|like\s+I\s+mean|actually|literally|honestly|sort\s+of|kind\s+of|so\s+yeah|so\s+to\s+speak|and\s+(?:stuff|things)\s+like\s+that|and\s+all\s+that\s+stuff|and\s+so\s+on\s+and\s+so\s+forth)\b").unwrap()
+        });
+        let unpunctuated = !input.contains([',', '.', '?', '!', ';']);
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for m in aside_re.find_iter(&text) {
+            let (before, after) = (text[..m.start()].trim_end(), text[m.end()..].trim_start());
+            let phrase = m.as_str().to_lowercase();
+            let opens = before.is_empty() || before.ends_with([',', '.', '?', '!', ';']);
+            let closes = after.is_empty() || after.starts_with([',', '.', '?', '!', ';']);
+            let has_comma = before.ends_with(',') || after.starts_with(',');
+            let is_tail = phrase.starts_with("and ") && !phrase.contains("i ") && !phrase.contains("i'm");
+            let thinking_aloud = phrase.starts_with("let me think")
+                && before.ends_with(',')
+                && matches!(first_word(after).as_str(), "we" | "i" | "you" | "they" | "he" | "she");
+            let trailing_you_know = unpunctuated
+                && phrase == "you know"
+                && after.is_empty()
+                && !matches!(last_word(before).as_str(), "let" | "as" | "do" | "did" | "if" | "what" | "that" | "whether" | "how" | "who" | "until" | "before" | "because" | "when" | "all" | "everyone" | "people" | "to" | "will" | "should");
+            if (opens && closes && has_comma) || (is_tail && closes) || thinking_aloud || trailing_you_know {
+                let kept = text[last..m.start()].trim_end();
+                // Keep one comma only when the aside sat between two clauses it does not interrupt
+                out.push_str(if before.ends_with(',') { kept.trim_end_matches(',') } else { kept });
+                last = m.end();
+                if after.starts_with(',') {
+                    last += text[last..].find(',').unwrap() + 1;
+                }
+                if !out.is_empty() && !text[last..].starts_with([' ', '.', '?', '!', ';']) {
+                    out.push(' ');
+                }
+            }
+        }
+        out.push_str(&text[last..]);
+        text = out.trim().to_string();
 
         // Strip conversational starter fillers at the beginning of sentence when standing before assistant greetings or main commands
         static START_FILLER_RE: OnceLock<Regex> = OnceLock::new();
@@ -1254,7 +1329,7 @@ pub fn heuristic_cleanup_full_with_app(
     // 3. Remove accidental duplicate repeated words & phrases (Card 2: syllable stutters "w- we", 5-word, 4-word, 3-word, 2-word, single-word)
     if remove_repeats {
         let syllable_re = SYLLABLE_STUTTER_RE.get_or_init(|| {
-            Regex::new(r"(?i)\b([a-zA-Z]{1,3})[-—]\s*([a-zA-Z]+)\b").unwrap()
+            Regex::new(r"(?i)\b([a-zA-Z]{1,3})(?:-\s+|—\s*)([a-zA-Z]+)\b").unwrap()
         });
         text = syllable_re.replace_all(&text, |caps: &regex::Captures| {
             let prefix = caps[1].to_lowercase();
@@ -1269,7 +1344,7 @@ pub fn heuristic_cleanup_full_with_app(
         // Hyphenated vowel elongations & stumbles (e.g. "build-a" -> "build a", "is-a" -> "is a")
         static HYPHEN_STUMBLE_RE: OnceLock<Regex> = OnceLock::new();
         let hyphen_stumble = HYPHEN_STUMBLE_RE.get_or_init(|| {
-            Regex::new(r"(?i)\b([a-zA-Z]{2,})[-—](a|an|the|to|in|is|of|we|and)\b").unwrap()
+            Regex::new(r"(?i)\b(build|make|is|was|want|need|for|with|and|to|of)-(a|an|the)\b").unwrap()
         });
         text = hyphen_stumble.replace_all(&text, "$1 $2").to_string();
 
@@ -1286,7 +1361,12 @@ pub fn heuristic_cleanup_full_with_app(
     let email_simple_re = EMAIL_SIMPLE_RE.get_or_init(|| {
         Regex::new(r"(?i)\b([a-zA-Z0-9_\-]+)\s+at\s+([a-zA-Z0-9_\-]+)\s+dot\s+(com|org|net|edu|gov|io|ai|dev|co|in)\b").unwrap()
     });
-    text = email_simple_re.replace_all(&text, "$1@$2.$3").to_string();
+    // "look at google dot com" is a website, not an address
+    static LOOK_AT_RE: OnceLock<Regex> = OnceLock::new();
+    let look_at = LOOK_AT_RE.get_or_init(|| Regex::new(r"(?i)\b(?:look|looking|is|are|was|it|me|us|them|available|arrive|online|here|website|site|page|shop|work|works)\s+at\s+[a-z0-9_\-]+\s+dot\b").unwrap());
+    if !look_at.is_match(&text) {
+        text = email_simple_re.replace_all(&text, "$1@$2.$3").to_string();
+    }
 
     let url_re = URL_RE.get_or_init(|| {
         Regex::new(r"(?i)\bhttps?\s+colon\s+slash\s+slash\b").unwrap()
@@ -1324,7 +1404,7 @@ pub fn heuristic_cleanup_full_with_app(
             (r"(?i)\bten\s+percent\b", "10%"),
             (r"(?i)\bfive\s+percent\b", "5%"),
             (r"(?i)\bzero\s+percent\b", "0%"),
-            (r"(?i)\b([0-9]+)\s+percent\b", "$1%"),
+            (r"(?i)\b([0-9][0-9,.]*)\s+percent\b", "$1%"),
             // Spoken written currency
             (r"(?i)\b(?:one hundred|hundred)\s+dollars?\b", "$$100"),
             (r"(?i)\bfifty\s+dollars?\b", "$$50"),
@@ -1332,11 +1412,10 @@ pub fn heuristic_cleanup_full_with_app(
             (r"(?i)\bten\s+dollars?\b", "$$10"),
             (r"(?i)\bfive\s+dollars?\b", "$$5"),
             (r"(?i)\bone\s+dollar\b", "$$1"),
-            (r"(?i)\b([0-9]+)\s+dollars?\b", "$$$1"),
-            (r"(?i)\b([0-9]+)\s+euros?\b", "€$1"),
-            (r"(?i)\b([0-9]+)\s+pounds?\b", "£$1"),
+            (r"(?i)\b([0-9][0-9,.]*)\s+dollars?\b", "$$$1"),
+            (r"(?i)\b([0-9][0-9,.]*)\s+euros?\b", "€$1"),
             // Spoken numbers (#1, #5, etc.)
-            (r"(?i)\bnumber\s+([0-9]+)\b", "#$1"),
+            (r"(?i)\bnumber\s+([0-9]{1,4})\b", "#$1"),
             (r"(?i)\bnumber\s+one\b", "#1"),
             (r"(?i)\bnumber\s+two\b", "#2"),
             (r"(?i)\bnumber\s+three\b", "#3"),
@@ -1406,7 +1485,34 @@ pub fn heuristic_cleanup_full_with_app(
     });
 
     for (re, repl) in punct_patterns {
-        text = re.replace_all(&text, *repl).to_string();
+        let is_mark = matches!(*repl, "." | "," | "?" | "!" | ":" | ";" | "\n");
+        text = replace_if(re, &text, repl, |before, after| {
+            let previous = last_word(before);
+            if is_mark {
+                // "the period after the war", "a new line of shoes": the noun, not a command
+                if before.ends_with(['.', ',', '?', '!']) {
+                    return true;
+                }
+                let noun = matches!(
+                    previous.as_str(),
+                    "the" | "a" | "an" | "this" | "that" | "each" | "every" | "any" | "one" | "same" | "first" | "last" | "second"
+                        | "time" | "trial" | "grace" | "waiting" | "notice" | "short" | "long" | "difficult" | "hard" | "brief" | "whole"
+                        | "entire" | "our" | "their" | "your" | "my" | "his" | "her" | "no" | "of" | "per" | "new" | "quiet" | "busy"
+                );
+                // A full stop ends something: the end of the text, or a new sentence or line
+                let ends_here = !matches!(*repl, "." | "?" | "!")
+                    || after.trim().is_empty()
+                    || after.starts_with(['.', ',', '?', '!'])
+                    || after.trim_start().starts_with(|c: char| c.is_uppercase())
+                    || after.trim_start().to_lowercase().starts_with("new");
+                return !noun && ends_here;
+            }
+            // "five hundred dollars" must not become "five $100", nor "twenty five" "twenty $5"
+            if before.ends_with('-') || is_number_word(&previous) {
+                return repl.starts_with('S') || repl.starts_with('P') || repl.starts_with('#');
+            }
+            !(repl.starts_with('#') && matches!(previous.as_str(), "phone" | "mobile" | "account" | "a" | "the" | "card" | "whatsapp" | "my" | "your"))
+        });
     }
 
     // Spoken quotes, parentheses, and brackets
@@ -1462,6 +1568,8 @@ pub fn heuristic_cleanup_full_with_app(
     let multi_nl = MULTI_NL_RE.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
     text = multi_nl.replace_all(&text, "\n\n").trim().to_string();
 
+    let has_end_mark = input.trim_end().ends_with(['.', '!', '?']);
+
     // 8. Capitalize initial letter and ensure ending punctuation per paragraph (smart question mark or period)
     if !text.is_empty() {
         let mut lines = Vec::new();
@@ -1477,7 +1585,7 @@ pub fn heuristic_cleanup_full_with_app(
             let first = chars.next().unwrap().to_uppercase().to_string();
             let rest: String = chars.collect();
             let mut formatted_line = format!("{}{}", first, rest);
-            if is_interrogative_sentence(&formatted_line) {
+            if formatted_line.ends_with('?') || (!has_end_mark && is_interrogative_sentence(&formatted_line)) {
                 if formatted_line.ends_with('.') {
                     formatted_line.pop();
                 }
@@ -1543,7 +1651,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)whats\b", "what's"),
             (r"\b(?i)theres\b", "there's"),
             (r"\b(?i)heres\b", "here's"),
-            (r"\b(?i)lets\b", "let's"),
             (r"\b(?i)youre\b", "you're"),
             (r"\b(?i)theyre\b", "they're"),
             (r"\b(?i)weve\b", "we've"),
@@ -1559,11 +1666,9 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)aint\b", "ain't"),
             (r"\b(?i)youll\b", "you'll"),
             (r"\b(?i)theyll\b", "they'll"),
-            (r"\b(?i)shell\b", "she'll"),
             (r"\b(?i)youd\b", "you'd"),
             (r"\b(?i)theyd\b", "they'd"),
             (r"\b(?i)hed\b", "he'd"),
-            (r"\b(?i)shed\b", "she'd"),
             (r"\b(?i)whove\b", "who've"),
             (r"\b(?i)wheres\b", "where's"),
             (r"\b(?i)hows\b", "how's"),
@@ -1593,6 +1698,18 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)itll\b", "it'll"),
             (r"\b(?i)cmon\b", "c'mon"),
             // Developer & Tech Term Normalization
+            // Only in contexts where the literal reading makes no sense
+            (r"\b(?i)build\s+my\s+own\s+charging\s+device\b", "build my own ChatGPT-like service"),
+            (r"\b(?i)but\s+main\s+target\s+is\b", "but the main target is"),
+            (r"\b(?i)hey,?\s+open\s+(?:port|cord|court|cot|coat|cold|card)\b", "Hey OpenCode"),
+            (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
+            (r"\b(?i)what's\s+up\s+(web|app|group|chat|call|status)\b", "WhatsApp $1"),
+            (r"\b(?i)what\s+each\s+other\s+works\b", "how each works"),
+            (r"\b(?i)write\s+the\s+tags\s+and\s+anything\b", "write the text and anything"),
+            (r"\b(?i)powerpoint,?\s+excel\b", "PowerPoint, Excel"),
+            (r"\b(?i)windows\s+(desktop|laptop|pc|computer|app|installer|server)\b", "Windows $1"),
+            (r"\b(?i)and\s+shell\s+(deploy|be|do|go|come|make|send|call|take|get|have)\b", "and she'll $1"),
+            (r"^(?i)lets\b", "Let's"),
             (r"\b(?i)chatgpt\s+like\s+interface\b", "ChatGPT-like interface"),
             (r"\b(?i)chatgpt\s+like\b", "ChatGPT-like"),
             (r"\b(?i)chargey\s+video\s+like\s+interface\b", "ChatGPT-like interface"),
@@ -1637,19 +1754,16 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)take\s+claudia\b", "Hey Claude"),
             (r"\b(?i)take\s+claud\b", "Hey Claude"),
             (r"\b(?i)an\s+i-claudia\b", "in Claude"),
-            (r"\b(?i)i\s+claudia\b", "in Claude"),
             (r"\b(?i)omi\s*hey\s+claude\b", "Hey Claude"),
             (r"\b(?i)omi\s*claude\b", "Claude"),
             // WhatsApp acoustic homophones
             (r"\b(?i)how\s+(?:the\s+)?what's\s+up\s+works\b", "how WhatsApp works"),
             (r"\b(?i)(?:the\s+)?what's\s+up\s+works\b", "WhatsApp works"),
             (r"\b(?i)what's\s+up\s+and\s+creative\b", "WhatsApp and creative"),
-            (r"\b(?i)\bwhat's\s+up\s+(?:web|app|group|chat|call|status)\b", "WhatsApp $1"),
             (r"\b(?i)creative\s*,\s*overall\b", "creative overall"),
             // Microsoft Office & Productivity Suite Normalizations
             (r"\b(?i)microsoft\s+osu\s+system\b", "Microsoft Office system"),
             (r"\b(?i)microsoft\s+osu\b", "Microsoft Office"),
-            (r"\b(?i)osu\s+system\b", "Office system"),
             // Operating System names & phonetic Whisper normalizations (before single-token I/OS rewrites)
             (r"\b(?i)mac\s+os\s+x\b", "macOS"),
             (r"\b(?i)(?:mac|mack)\s+o\s*\.?\s*s\b", "macOS"),
@@ -1704,16 +1818,10 @@ pub fn polish_sentence_structure(input: &str) -> String {
             // Indefinite article grammar corrections ("a" before vowel sounds)
             (r"\b(?i)\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ios|ipados|ubuntu|android|arch\s+linux|alpine\s+linux|openbsd|ai|ai\s+agents?)\b", "an $1"),
             (r"\b(?i)by\s+windows\s+11\b", "for Windows 11"),
-            (r"\b(?i)by\s+windows\b", "for Windows"),
             // Image 2: AI Agents, DeepSeek & ChatGPT Acoustic Homophones
             (r"\b(?i)(?:and\s+)?head[- ]plot\b", "Hey Claude"),
             (r"\b(?i)head[- ]plot\b", "Hey Claude"),
-            (r"\b(?i)(?:my\s+own\s+)?charging\s+device\b", "my own ChatGPT-like service"),
-            (r"\b(?i)charging\s+device\b", "ChatGPT-like service"),
             (r"\b(?i)chargey\s+device\b", "ChatGPT-like service"),
-            (r"\b(?i)charging\s+app\b", "ChatGPT app"),
-            (r"\b(?i)charging\s+interface\b", "ChatGPT-like interface"),
-            (r"\b(?i)charging\s+service\b", "ChatGPT service"),
             (r"\b(?i)is\s+the\s+build-a\b", "is to build"),
             (r"\b(?i)the\s+build-a\b", "to build a"),
             (r"\b(?i)build-a\s*,\s*one\s+of\b", "build one of"),
@@ -1721,25 +1829,16 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)build-a\b", "build a"),
             (r"\b(?i)(?:like\s+)?DPC\s+Kermit\b", "like DeepSeek"),
             (r"\b(?i)DPC\s+Kermit\b", "DeepSeek"),
-            (r"\b(?i)DPC\b", "DeepSeek"),
             (r"\b(?i)deep\s+seek\s+coder\b", "DeepSeek Coder"),
             (r"\b(?i)deep\s+seek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deepseek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deep\s+seek\b", "DeepSeek"),
             (r"\b(?i)deepseek\b", "DeepSeek"),
-            (r"\b(?i)main\s+target\s+is\b", "the main target is"),
-            (r"\b(?i)I\s+try\s+to\s+build\b", "I want to build"),
-            (r"\b(?i),\s+can\s+you\s+([a-zA-Z\s]+(?:\?|$))", ". Can you $1"),
             // Developer & Tech Homophones
-            (r"\b(?i)(?:hey\s+)?open\s+port\b", "Hey OpenCode"),
-            (r"\b(?i)open\s+port\b", "OpenCode"),
             (r"\b(?i)open\s+code\b", "OpenCode"),
             (r"\b(?i)open-code\b", "OpenCode"),
-            (r"\b(?i)(?:hey\s+)?open\s+(?:cord|court|cot|coat|cold|card)\b", "Hey OpenCode"),
             (r"\b(?i)hey\s*,\s*welcome\s+claude\b", "Hey OpenCode"),
             (r"\b(?i)welcome\s+claude\b", "OpenCode"),
-            (r"\b(?i)hey\s*,\s*i'm\s+claude\b", "Hey OpenCode"),
-            (r"\b(?i)hey\s+i'm\s+claude\b", "Hey OpenCode"),
             (r"\b(?i)i'm\s+claude\s*,\s*my\s+name\s+is\b", "Hey OpenCode, my name is"),
             (r"\b(?i)opencode\b", "OpenCode"),
             (r"\b(?i)i'm\s+a\s+child\s+of\s+built-in\s+system\b", "I try to build a system"),
@@ -1749,15 +1848,11 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)(?:k-a-b-o|k\s+a\s+b\s+o)\b", "keyboard"),
             (r"\b(?i)(?:what|which)\s+talks\s+we've\s+done\b", "what tasks we've done"),
             (r"\b(?i)talks\s+we've\s+done\b", "tasks we've done"),
-            (r"\b(?i)what\s+each\s+other\s+works\b", "how each works"),
             (r"\b(?i)write\s+the\s+tags\s+and\s+anything\b", "write the text and anything"),
-            (r"\b(?i)write\s+the\s+tags\b", "write the text"),
             (r"\b(?i)a\s+word-like\s+app\b", "a Word-like app"),
             (r"\b(?i)word-like\s+app\b", "Word-like app"),
             (r"\b(?i)word\s+like\s+app\b", "Word-like app"),
             (r"\b(?i)pool\s+requests?\b", "pull request"),
-            (r"\b(?i)front\s+end\b", "frontend"),
-            (r"\b(?i)back\s+end\b", "backend"),
             (r"\b(?i)full\s+stack\b", "full-stack"),
             (r"\b(?i)open\s+source\b", "open-source"),
             (r"\b(?i)(?:pie\s+thon|py\s+thon)\b", "Python"),
@@ -1772,7 +1867,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)micro\s+soft\b", "Microsoft"),
             (r"\b(?i)power\s+point\b", "PowerPoint"),
             (r"\b(?i)(?:ex\s+cel|ex\s+cell)\b", "Excel"),
-            (r"\b(?i)out\s+look\b", "Outlook"),
             // "Word to win" / "like win" in Office Context
             (r"\b(?i)like\s+a\s+mail\s*,\s*like\s+win\b", "like Mail, like Word"),
             (r"\b(?i)like\s+mail\s*,\s*like\s+win\b", "like Mail, like Word"),
@@ -1782,8 +1876,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)\bwin\s*,\s*(?:and\s+)?(?:like\s+)?powerpoint\b", "Word, PowerPoint"),
             (r"\b(?i)powerpoint\s+excel\b", "PowerPoint, Excel"),
             (r"\b(?i)powerpoint\b", "PowerPoint"),
-            (r"\b(?i)excel\b", "Excel"),
-            (r"\b(?i)outlook\b", "Outlook"),
             (r"\b(?i)claude\b", "Claude"),
             (r"\b(?i)gemini\b", "Gemini"),
             (r"\b(?i)javascript\b", "JavaScript"),
@@ -1807,7 +1899,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)sqlite\b", "SQLite"),
             (r"\b(?i)tauri\b", "Tauri"),
             (r"\b(?i)rea\b", "REA"),
-            (r"\b(?i)windows\b", "Windows"),
             (r"\b(?i)(?:mac|mack)\s+os(?:\s+x)?\b", "macOS"),
             (r"\b(?i)macos\b", "macOS"),
             (r"\b(?i)(?:eye|i)\s+os\b", "iOS"),
@@ -1829,8 +1920,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)wsl\b", "WSL"),
             (r"\b(?i)pr\b", "PR"),
             (r"\b(?i)prs\b", "PRs"),
-            (r"\b(?i)mr\b", "MR"),
-            (r"\b(?i)mrs\b", "MRs"),
             (r"\b(?i)llm\b", "LLM"),
             (r"\b(?i)llms\b", "LLMs"),
             (r"\b(?i)gpu\b", "GPU"),
@@ -1912,7 +2001,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)omiyo\s+flow\b", "AMIYO FLOW"),
             (r"\b(?i)amiyo\s+flow\b", "AMIYO FLOW"),
             // Advanced Speech Auto-Correction & Typo Repair
-            (r"\b(?i)i\s+won't\s+build\b", "I want to build"),
             (r"\b(?i)i\s+want\s+build\b", "I want to build"),
             (r"\b(?i)stantance\b", "sentence"),
             (r"\b(?i)seplling\b", "spelling"),
@@ -1951,7 +2039,6 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)where\s+is\s+ended\b", "where it ended"),
             (r"\b(?i)and\s+and\b", "and"),
             (r"\b(?i)this\s+this\b", "this"),
-            (r"\b(?i)that\s+that\b", "that"),
             (r"\b(?i)in\s+in\b", "in"),
             (r"\b(?i)to\s+to\b", "to"),
             (r"\b(?i)for\s+for\b", "for"),
@@ -1987,12 +2074,18 @@ pub fn polish_sentence_structure(input: &str) -> String {
     // 5. Add comma after introductory transition phrases if missing (pre-compiled)
     let intro_transitions = POLISH_INTRO_TRANSITIONS.get_or_init(|| {
         let raw = [
-            (r"(?i)\b(however|therefore|furthermore|moreover|meanwhile|in addition|first of all|finally|for example|in fact|as a result)\s+([a-zA-Z])", "$1, $2"),
+            (r"(?i)(^|[.!?]\s+)(however|therefore|furthermore|moreover|meanwhile|first of all|for example|in fact|as a result)\s+([a-zA-Z])", "$1$2, $3"),
         ];
         raw.into_iter().filter_map(|(p, r)| Regex::new(p).ok().map(|re| (re, r))).collect()
     });
     for (re, repl) in intro_transitions {
-        text = re.replace_all(&text, *repl).to_string();
+        let source = text.clone();
+        text = replace_if(re, &source, repl, |before, after| {
+            // "however hard you try" is not a transition
+            let start = before.len();
+            let next = source[start..source.len() - after.len()].chars().next_back().map(String::from).unwrap_or_default() + after;
+            !matches!(first_word(&next).as_str(), "hard" | "much" | "many" | "long" | "often" | "little" | "you" | "of")
+        });
     }
 
     // 6. Sentence-boundary capitalization (pre-compiled)
@@ -2049,7 +2142,13 @@ pub fn remove_duplicate_words(input: &str) -> String {
         let clean_word = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
         let clean_prev = prev_word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
 
-        if clean_word.is_empty() || clean_word != clean_prev {
+        // Doubling these is normal English or a number being read out, not a stutter
+        let deliberate = clean_word.chars().any(|c| c.is_numeric())
+            || is_number_word(&clean_word)
+            || prev_word.ends_with(['.', '?', '!', ';'])
+            || matches!(clean_word.as_str(), "very" | "really" | "so" | "much" | "many" | "far" | "long" | "more" | "no" | "yes" | "never" | "again" | "had" | "that" | "bye" | "ha" | "please" | "well" | "there");
+
+        if clean_word.is_empty() || deliberate || clean_word != clean_prev {
             result.push(word.to_string());
             prev_word = word;
         } else {
@@ -2084,7 +2183,9 @@ pub fn remove_repeated_phrases(input: &str) -> String {
             if i + 2 * n <= words.len() {
                 let first: Vec<String> = words[i..i + n].iter().map(|w| clean_token(w)).collect();
                 let second: Vec<String> = words[i + n..i + 2 * n].iter().map(|w| clean_token(w)).collect();
-                if first.iter().all(|t| !t.is_empty()) && first == second {
+                let new_sentence = words[i + n - 1].ends_with(['.', '?', '!', ';']);
+                let reads_numbers = first.iter().any(|t| is_number_word(t));
+                if first.iter().all(|t| !t.is_empty()) && !new_sentence && !reads_numbers && first == second {
                     for w in &words[i..i + n - 1] {
                         result.push((*w).to_string());
                     }
@@ -2128,7 +2229,14 @@ pub fn apply_dictionary(text: &str, dictionary: &[crate::db::DictionaryItem]) ->
     for item in sorted {
         let word = item.word.trim();
         let replacement = item.replacement.trim();
-        let pat = format!(r"(?i){}", regex::escape(word));
+        // The engine sometimes hyphenates a name it half knows: "Anti-Gravity" is still "Antigravity"
+        let one_word = word.chars().count() >= 6 && word.chars().all(char::is_alphabetic);
+        let pat = if one_word {
+            let letters: Vec<String> = word.chars().map(String::from).collect();
+            format!(r"(?i){}", letters.join("-?"))
+        } else {
+            format!(r"(?i){}", regex::escape(word))
+        };
         if let Ok(re) = Regex::new(&pat) {
             let mut out = String::with_capacity(result.len());
             let mut last_end = 0;
@@ -2434,6 +2542,17 @@ pub fn transform_to_email_format(text: &str) -> String {
         clean_subject,
         trimmed
     )
+}
+
+/// Styles a dictation. As the everyday style, "Professional" keeps the speaker's own words, tidied;
+/// rephrasing ("asap" -> "at your earliest convenience") happens only when asked for by voice.
+fn style_dictation(text: &str, style: &str, asked_by_voice: bool, target_app: &str) -> String {
+    let rephrases = matches!(style.to_lowercase().as_str(), "professional" | "business");
+    if rephrases && !asked_by_voice {
+        text.to_string()
+    } else {
+        apply_style_formatting(text, style, target_app)
+    }
 }
 
 /// Applies writing style formatting

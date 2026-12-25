@@ -151,6 +151,21 @@ export const api = {
     if (name) mockSettings.audio_device = name;
   },
 
+  /** What the real cleanup engine would type. Null outside the desktop app. */
+  previewCleanup: async (
+    text: string,
+    options: {
+      removeFillers: boolean;
+      removeRepeats: boolean;
+      removeCorrections: boolean;
+      cleanSentences: boolean;
+      customFillers: string[];
+    }
+  ): Promise<string | null> => {
+    if (isTauri()) return invoke('preview_cleanup', { text, ...options });
+    return null;
+  },
+
   getForegroundWindow: async (): Promise<ForegroundWindowInfo | null> => {
     if (isTauri()) return invoke('get_foreground_window');
     return { hwnd: 12345, title: 'Visual Studio Code - main.rs', process_name: 'code.exe' };
@@ -168,8 +183,8 @@ export const api = {
     };
   },
 
-  startRecording: async (): Promise<ForegroundWindowInfo> => {
-    if (isTauri()) return invoke('start_recording');
+  startRecording: async (meeting = false): Promise<ForegroundWindowInfo> => {
+    if (isTauri()) return invoke('start_recording', { meeting });
     return { hwnd: 12345, title: 'Active Application', process_name: 'code.exe' };
   },
 
@@ -181,6 +196,7 @@ export const api = {
     word_count: number;
     target_app: string;
     error?: string;
+    ignored?: boolean;
   }> => {
     if (isTauri()) return invoke('stop_recording_and_insert');
     const raw = 'Hello world this is a test of Amiyo Flow universal voice typing.';
@@ -468,8 +484,8 @@ export const api = {
         id: 'anthropic',
         name: 'Anthropic Claude',
         description: 'State-of-the-art intelligent formatting, coding & analysis',
-        default_model: 'claude-3-5-haiku-20241022',
-        supported_models: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022', 'claude-3-opus-20240229', 'claude-3-sonnet-20240229', 'claude-3-haiku-20240307'],
+        default_model: 'claude-haiku-5-5',
+        supported_models: ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'],
         docs_url: 'https://docs.anthropic.com/en/docs/about-claude/models',
         requires_custom_endpoint: false,
         requires_key: true,
@@ -679,11 +695,15 @@ export const onNavigate = (callback: (page: string) => void): (() => void) => {
   return () => {};
 };
 
+export const isMac = (): boolean =>
+  typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent || '');
+
 export const formatHotkeyDisplay = (key?: string): string => {
   if (!key) {
     return 'Ctrl+Space';
   }
   return key
     .replace(/CommandOrControl/g, 'Ctrl')
-    .replace(/Control/g, 'Ctrl');
+    .replace(/Control/g, 'Ctrl')
+    .replace(/Alt/g, isMac() ? 'Option' : 'Alt');
 };

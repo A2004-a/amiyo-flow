@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useSettingsStore } from '../stores/useSettingsStore';
 import { useWorkspaceStore } from '../stores/useWorkspaceStore';
-import { api, onDictationEvent } from '../lib/tauri';
+import { api, isMac, onDictationEvent } from '../lib/tauri';
 
 export const Settings: React.FC = () => {
   const { settings, devices, updateSetting, updateSettings, loadDevices, selectDevice } = useSettingsStore();
@@ -332,9 +332,12 @@ export const Settings: React.FC = () => {
               <div>
                 <span className="text-xs font-semibold text-white block">Insertion Mechanism</span>
                 <span className="text-[11px] text-slate-400">
-                  Direct OS Unicode dispatch (recommended on Windows, never alters clipboard) or Clipboard Paste (with clipboard preservation).
+                  {isMac()
+                    ? 'Text is pasted at your cursor, then your previous clipboard (including images and files) is put back. Needs Accessibility access in System Settings.'
+                    : 'Direct OS Unicode dispatch (recommended on Windows, never alters clipboard) or Clipboard Paste (with clipboard preservation).'}
                 </span>
               </div>
+              {!isMac() && (
               <select
                 value={settings.use_clipboard}
                 onChange={(e) => updateSetting('use_clipboard', e.target.value)}
@@ -343,6 +346,7 @@ export const Settings: React.FC = () => {
                 <option value="false">Direct Unicode Keystrokes (Recommended)</option>
                 <option value="true">Clipboard Paste (Preserve Clipboard)</option>
               </select>
+              )}
             </div>
 
             <div className="flex items-center justify-between border-t border-slate-800 pt-3 gap-4">
@@ -355,7 +359,7 @@ export const Settings: React.FC = () => {
               <div className="flex items-center gap-3 shrink-0">
                 <input
                   type="range"
-                  min="100"
+                  min={isMac() ? '400' : '100'}
                   max="1500"
                   step="50"
                   value={settings.restore_clipboard_delay_ms || '350'}

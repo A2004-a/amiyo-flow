@@ -36,6 +36,12 @@ const detectPillWindow = (): boolean => {
   return false;
 };
 
+// The page background would show as a dark box behind the pill's rounded corners
+if (detectPillWindow()) {
+  document.documentElement.style.background = 'transparent';
+  document.body.style.background = 'transparent';
+}
+
 const PageLoader: React.FC = () => (
   <div className="h-full w-full flex items-center justify-center text-xs text-slate-400">
     Loading view...
@@ -44,7 +50,7 @@ const PageLoader: React.FC = () => (
 
 export const App: React.FC = () => {
   const [isPillWindow] = useState<boolean>(() => detectPillWindow());
-  const { activePage, setActivePage, loadAll } = useWorkspaceStore();
+  const { activePage, setActivePage, loadAll, isMeetingRecording } = useWorkspaceStore();
   const { loadSettings } = useSettingsStore();
 
   useEffect(() => {
@@ -103,7 +109,12 @@ export const App: React.FC = () => {
             {activePage === 'dictionary' && <Dictionary />}
             {activePage === 'snippets' && <Snippets />}
             {activePage === 'writing-styles' && <WritingStyles />}
-            {activePage === 'meeting-assistant' && <MeetingAssistant />}
+            {/* Stays mounted while recording: unmounting it would discard the meeting */}
+            {(activePage === 'meeting-assistant' || isMeetingRecording) && (
+              <div className={activePage === 'meeting-assistant' ? 'h-full' : 'hidden'}>
+                <MeetingAssistant />
+              </div>
+            )}
             {activePage === 'local-models' && <LocalModels />}
             {activePage === 'cloud-providers' && <CloudProviders />}
             {activePage === 'ai-router' && <AiRouter />}

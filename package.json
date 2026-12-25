@@ -1,7 +1,7 @@
 {
   "name": "amiyo-flow",
   "private": true,
-  "version": "1.0.9",
+  "version": "1.1.2",
   "description": "Universal AI Voice Dictation Desktop Application",
   "author": "Amiyo Garai",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
+    "build:mac": "sh scripts/fetch-model.sh && CI=true MACOSX_DEPLOYMENT_TARGET=11.0 tauri build --bundles app,dmg",
     "test": "vitest run"
   },
   "dependencies": {

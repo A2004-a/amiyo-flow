@@ -147,7 +147,7 @@ export const Dashboard: React.FC = () => {
       color: 'text-rose-400',
       tag: 'meet.google.com / Zoom / Teams',
       steps: [
-        'In-Meeting Chat: Click the Google Meet chat box, press Ctrl+Space, and dictate your message.',
+        'In-Meeting Chat: Click the Google Meet chat box, press ' + hotkeyDisplay + ', and dictate your message.',
         'Meeting Assistant Notes: Switch to the "Meetings" tab in AMIYO FLOW during your call.',
         'Click "Start Meeting Recording" to capture the discussion in real-time.',
         'Click "Finish" to synthesize decisions, executive summaries, and action items automatically!',

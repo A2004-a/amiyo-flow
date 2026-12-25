@@ -142,7 +142,7 @@ impl Database {
         let seed_ver: Option<String> = conn
             .query_row("SELECT value FROM settings WHERE key = 'seed_version'", [], |r| r.get(0))
             .ok();
-        if seed_ver.as_deref() == Some("2") {
+        if seed_ver.as_deref() == Some("4") {
             return Ok(());
         }
 
@@ -199,51 +199,62 @@ impl Database {
         );
 
         // Seed default dictionary words
+        // Short on purpose: every entry is also a hint to the speech engine, and this list did better
+        // in a noisy room than the 31 entries it replaces.
         let default_words = [
-            ("Amiyo", "Amiyo", "Names"),
             ("Amiyo Garai", "Amiyo Garai", "Names"),
             ("ChatGPT", "ChatGPT", "Technical"),
-            ("Zumio Gari", "Amiyo Garai", "Phonetics"),
-            ("Zumio", "Amiyo", "Phonetics"),
-            ("cellocegivity", "and ChatGPT", "Phonetics"),
-            ("cegivity", "ChatGPT", "Phonetics"),
-            ("Microsoft OSU", "Microsoft Office", "Phonetics"),
-            ("OSU", "Office", "Phonetics"),
-            ("Take Claude", "Hey Claude", "Phonetics"),
-            ("PowerPoint", "PowerPoint", "Technical"),
-            ("Excel", "Excel", "Technical"),
-            ("Word", "Word", "Technical"),
             ("Claude", "Claude", "Technical"),
             ("Gemini", "Gemini", "Technical"),
-            ("Docker", "Docker", "Technical"),
-            ("Next.js", "Next.js", "Technical"),
-            ("Windows 11", "Windows 11", "Technical"),
-            ("omiya", "Amiyo", "Phonetics"),
-            ("omiyo", "Amiyo", "Phonetics"),
-            ("amio", "Amiyo", "Phonetics"),
-            ("ameyo", "Amiyo", "Phonetics"),
-            ("amiya", "Amiyo", "Phonetics"),
-            ("omiya flow", "AMIYO FLOW", "Brands"),
-            ("omiyo flow", "AMIYO FLOW", "Brands"),
-            ("amiyo flow", "AMIYO FLOW", "Brands"),
-            ("Antigravity", "Antigravity", "Technical"),
-            ("Tauri", "Tauri", "Technical"),
-            ("Kubernetes", "Kubernetes", "Technical"),
-            ("GraphQL", "GraphQL", "Technical"),
-            ("PostgreSQL", "PostgreSQL", "Technical"),
-            ("TypeScript", "TypeScript", "Technical"),
-            ("OpenCode", "OpenCode", "Technical"),
-            ("open port", "OpenCode", "Phonetics"),
-            ("open code", "OpenCode", "Phonetics"),
-            ("K-A-B-O", "keyboard", "Phonetics"),
-            ("head-plot", "Hey Claude", "Phonetics"),
-            ("head plot", "Hey Claude", "Phonetics"),
-            ("charging device", "ChatGPT-like service", "Phonetics"),
-            ("DPC Kermit", "DeepSeek", "Phonetics"),
-            ("DPC", "DeepSeek", "Phonetics"),
             ("DeepSeek", "DeepSeek", "Technical"),
-            ("build-a", "build a", "Phonetics"),
+            ("OpenCode", "OpenCode", "Technical"),
+            ("Antigravity", "Antigravity", "Technical"),
+            ("Docker", "Docker", "Technical"),
+            ("Kubernetes", "Kubernetes", "Technical"),
+            ("TypeScript", "TypeScript", "Technical"),
+            ("PowerPoint", "PowerPoint", "Technical"),
         ];
+
+        // Earlier versions seeded entries that rewrote ordinary words ("open port" -> "OpenCode",
+        // "every word" -> "every Word"). Remove those exact pairs; anything the user added stays.
+        let retired_seeds = [
+            ("OSU", "Office"),
+            ("Take Claude", "Hey Claude"),
+            ("open port", "OpenCode"),
+            ("head-plot", "Hey Claude"),
+            ("head plot", "Hey Claude"),
+            ("charging device", "ChatGPT-like service"),
+            ("DPC Kermit", "DeepSeek"),
+            ("DPC", "DeepSeek"),
+            ("Excel", "Excel"),
+            ("Word", "Word"),
+            ("K-A-B-O", "keyboard"),
+            ("build-a", "build a"),
+            // Clutter: phonetic guesses that cleanup already covers, and rarely spoken terms
+            ("Amiyo", "Amiyo"),
+            ("Zumio Gari", "Amiyo Garai"),
+            ("Zumio", "Amiyo"),
+            ("cellocegivity", "and ChatGPT"),
+            ("cegivity", "ChatGPT"),
+            ("Microsoft OSU", "Microsoft Office"),
+            ("Next.js", "Next.js"),
+            ("Windows 11", "Windows 11"),
+            ("omiya", "Amiyo"),
+            ("omiyo", "Amiyo"),
+            ("amio", "Amiyo"),
+            ("ameyo", "Amiyo"),
+            ("amiya", "Amiyo"),
+            ("omiya flow", "AMIYO FLOW"),
+            ("omiyo flow", "AMIYO FLOW"),
+            ("amiyo flow", "AMIYO FLOW"),
+            ("Tauri", "Tauri"),
+            ("GraphQL", "GraphQL"),
+            ("PostgreSQL", "PostgreSQL"),
+            ("open code", "OpenCode"),
+        ];
+        for (w, r) in retired_seeds {
+            tx.execute("DELETE FROM dictionary WHERE word = ?1 AND replacement = ?2", params![w, r])?;
+        }
 
         for (w, r, c) in default_words.iter() {
             let id = uuid::Uuid::new_v4().to_string();
@@ -272,7 +283,7 @@ impl Database {
         }
 
         tx.execute(
-            "INSERT INTO settings (key, value) VALUES ('seed_version', '2') ON CONFLICT(key) DO UPDATE SET value = '2'",
+            "INSERT INTO settings (key, value) VALUES ('seed_version', '4') ON CONFLICT(key) DO UPDATE SET value = '4'",
             [],
         )?;
         tx.commit()?;

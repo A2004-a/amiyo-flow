@@ -45,6 +45,20 @@ const scheduleAutoReset = (ms = 2500) => {
   }, ms);
 };
 
+/** Advances durationMs in real time, standing still while recording is paused. */
+const startDurationTimer = () => {
+  let last = Date.now();
+  return setInterval(() => {
+    const now = Date.now();
+    const elapsed = now - last;
+    last = now;
+    const { state, durationMs } = useDictationStore.getState();
+    if (state === 'recording') {
+      useDictationStore.setState({ durationMs: durationMs + elapsed });
+    }
+  }, 100);
+};
+
 export const useDictationStore = create<DictationStore>((set, get) => ({
   state: 'idle',
   audioLevel: 0,
@@ -72,10 +86,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
         if (timerInterval) clearInterval(timerInterval);
         if (unlistenAudio) unlistenAudio();
 
-        const startTime = Date.now() - backendState.duration_ms;
-        const timer = setInterval(() => {
-          set({ durationMs: Date.now() - startTime });
-        }, 100);
+        const timer = startDurationTimer();
 
         const unlisten = onAudioLevel((level) => {
           set({ audioLevel: level });
@@ -110,10 +121,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
         if (timerInterval) clearInterval(timerInterval);
         if (unlistenAudio) unlistenAudio();
 
-        const startTime = Date.now();
-        const timer = setInterval(() => {
-          set({ durationMs: Date.now() - startTime });
-        }, 100);
+        const timer = startDurationTimer();
 
         const unlisten = onAudioLevel((level) => {
           set({ audioLevel: level });
@@ -141,17 +149,6 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
     unlistens.push(
       onDictationEvent('amiyo-recording-resumed', () => {
         set({ state: 'recording' });
-      })
-    );
-
-    // Backend VAD hands-free silence auto-stop
-    unlistens.push(
-      onDictationEvent('amiyo-vad-auto-stop', () => {
-        const { state } = get();
-        const isMeeting = useWorkspaceStore.getState().isMeetingRecording;
-        if (state === 'recording' && !isMeeting) {
-          get().stopRecording();
-        }
       })
     );
 
@@ -252,11 +249,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
 
     try {
       const target = await api.startRecording();
-      const startTime = Date.now();
-
-      const timer = setInterval(() => {
-        set({ durationMs: Date.now() - startTime });
-      }, 100);
+      const timer = startDurationTimer();
 
       const unlisten = onAudioLevel((level) => {
         set({ audioLevel: level });
@@ -289,6 +282,11 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
     if (get().state !== 'recording' && get().state !== 'paused') {
       return;
     }
+    // Meetings are finished from their own page, which holds the title and notes
+    if (useWorkspaceStore.getState().isMeetingRecording) {
+      useWorkspaceStore.getState().setActivePage('meeting-assistant');
+      return;
+    }
 
     const { timerInterval, unlistenAudio } = get();
     if (timerInterval) clearInterval(timerInterval);
@@ -298,6 +296,12 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
 
     try {
       const res = await api.stopRecordingAndInsert();
+      // Another stop request got there first; its events carry the real result
+      if (res.ignored) {
+        const backend = await api.getRecordingState();
+        if (!backend.is_processing && get().state === 'processing') get().reset();
+        return;
+      }
       if (res.success) {
         set({
           state: 'completed',

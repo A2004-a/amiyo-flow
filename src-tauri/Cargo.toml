@@ -1,6 +1,6 @@
 [package]
 name = "amiyo-flow"
-version = "1.0.9"
+version = "1.1.2"
 description = "Universal AI Voice Dictation Desktop Application"
 authors = ["Amiyo Garai"]
 edition = "2021"
@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.0", features = [] }
 
 [dependencies]
-tauri = { version = "2.1", features = ["tray-icon"] }
+tauri = { version = "2.1", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-autostart = "2"
@@ -41,3 +41,14 @@ windows = { version = "0.58", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory"
 ] }
+
+# macOS: whisper.cpp is compiled into the app (Metal-accelerated) so dictation works without any external runtime.
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", features = ["metal"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-av-foundation = { version = "0.3", features = ["AVCaptureDevice", "AVMediaFormat", "block2"] }
+core-foundation = "0.10"
+core-graphics = "0.25"

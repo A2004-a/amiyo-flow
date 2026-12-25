@@ -31,6 +31,14 @@
    - **Direct Executable**: `src-tauri/target/release/amiyo-flow.exe` (16.9 MiB)
 2. Run the installer or executable. The application boots cleanly, registers the global system tray icon, and minimizes to tray.
 
+### macOS Installation (Apple Silicon)
+1. Open `AMIYO FLOW_1.1.2_aarch64.dmg` and drag **AMIYO FLOW** to Applications, replacing any older copy.
+2. The app is not notarized by Apple. If macOS blocks it the first time, go to **System Settings > Privacy & Security** and click **Open Anyway**.
+3. Allow **Microphone** when asked on your first dictation.
+4. Allow **Accessibility** (System Settings > Privacy & Security > Accessibility) so text can be typed into other apps. Without it, text is copied to the clipboard instead.
+
+Speech recognition (whisper.cpp with Metal) and an English model are built in. For other languages, download a multilingual model on the **Local AI Models** page.
+
 ### Universal Voice Typing in Any App (Claude, Chrome, VS Code, Word)
 1. **Place Cursor**: Click into the prompt box or text editor of any application outside AMIYO FLOW (e.g. Claude, Antigravity, ChatGPT, VS Code, Chrome).
 2. **Press Hotkey**: Press the global hotkey (Default: <kbd>Alt+Space</kbd> or <kbd>Ctrl+Space</kbd>).
@@ -123,6 +131,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # Start desktop application in development mode
 npm run tauri dev
+
+# Build the macOS app and .dmg (needs Xcode and CMake; downloads the speech model on first run)
+npm run build:mac
 
 # Build standalone production installer (NSIS)
 npm run tauri build -- --bundles nsis
