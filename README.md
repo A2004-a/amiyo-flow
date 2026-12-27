@@ -131,4 +131,4 @@ Found a bug or have an idea? [Open an issue](https://github.com/A2004-a/amiyo-fl
 
 ## License
 
-MIT
+[MIT](LICENSE)
