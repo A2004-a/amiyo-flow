@@ -6,7 +6,7 @@
 
 **Speak instead of typing, in any app. Your voice stays on your computer.**
 
-![Version](https://img.shields.io/badge/version-1.1.2-3b82f6)
+![Version](https://img.shields.io/badge/version-1.1.3-3b82f6)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0ea5e9)
 [![CI](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-22c55e)
@@ -23,7 +23,7 @@ AMIYO FLOW is a desktop dictation app. Press a hotkey, say what you want to writ
 - **Offline by default.** Speech is recognised on your device with whisper.cpp. Cloud AI is optional and uses your own API key.
 - **Cleans up, without rewriting you.** It removes "um", stutters and false starts, and fixes punctuation, while ordinary sentences keep your words.
 - **Learns your vocabulary.** Add names and technical terms to help it hear and spell them correctly.
-- **Snippets.** Expand short triggers such as `;sig` into longer text.
+- **Snippets.** Say "insert snippet signature" to insert text you use often.
 - **Writing styles.** Casual, Professional, Academic, Developer, AI Prompt or Raw.
 - **Meeting notes.** Record longer sessions and get a summary, decisions and action items.
 
@@ -41,7 +41,7 @@ AMIYO FLOW is a desktop dictation app. Press a hotkey, say what you want to writ
 
 There is no ready-made download yet, so [build the installer](#build-from-source) first. Then:
 
-1. Open `AMIYO FLOW_1.1.2_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
+1. Open `AMIYO FLOW_1.1.3_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
 2. The app isn't notarized by Apple. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 3. Allow **Microphone** when asked.
 4. Turn on AMIYO FLOW under **System Settings > Privacy & Security > Accessibility**, so it can type into other apps. Without this, your text is copied to the clipboard instead.
@@ -69,7 +69,7 @@ You can change the hotkey and the length of the pause in the app.
 
 ## Accuracy and speed
 
-Version 1.1.2 with the built-in English model, on an Apple Silicon Mac:
+Version 1.1.3 with the built-in English model, on an Apple Silicon Mac:
 
 | Condition | Words wrong |
 |---|---|

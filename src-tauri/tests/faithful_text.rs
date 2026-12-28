@@ -194,3 +194,57 @@ fn dictionary_is_short_and_matches_hyphenated_names() {
     let plain = "Every word matters, so open the code and the windows.";
     assert_eq!(fix(plain), plain);
 }
+
+/// Exactly what the app would type, including dictionary and snippets
+async fn typed(text: &str) -> String {
+    use amiyo_flow_lib::{ai, db::Database, security::network_audit::NetworkAuditor};
+    let db = Database::new_in_memory().unwrap();
+    let (words, snippets) = (db.get_dictionary().unwrap(), db.get_snippets().unwrap());
+    let router = ai::router::AiRouterConfig::default();
+    ai::clean_transcript_routed_full(
+        &router, text, "Professional", "Claude", &words, &snippets, &NetworkAuditor::new(), true, true, true, true, &[],
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn file_names_abbreviations_and_links_stay_intact() {
+    for text in [
+        "Can you build a proper roadmap for this in .md file and send it?",
+        "Open .env, .gitignore and .npmrc.",
+        ".NET is a framework.",
+        "I use .NET and Node.js at work.",
+        "Bring fruit, e.g., apples and pears.",
+        "We sell pens, paper, etc., and more.",
+        "It is good vs. the old one.",
+        "Dr. Smith and Mr. Jones met at 5 p.m. in the office.",
+        "The U.S. economy grew by 2.5% last year.",
+        "Go to https://github.com/A2004-a and click the link.",
+        "Let's chat, GBP fell today.",
+        "This code snippet is a signature check.",
+    ] {
+        assert_eq!(typed(text).await, text);
+    }
+    // Real sentence ends are still tidied
+    assert_eq!(typed("we are done . it works").await, "We are done. It works.");
+}
+
+#[tokio::test]
+async fn misheard_chatgpt_is_fixed() {
+    for heard in ["GVD", "GPT", "GBT", "GPD"] {
+        assert_eq!(typed(&format!("Build an AI chatbot like chat {heard}.")).await, "Build an AI chatbot like ChatGPT.");
+    }
+}
+
+#[tokio::test]
+async fn snippets_work_by_voice() {
+    let signature = "Best regards,\nAmiyo Garai";
+    for said in ["Insert snippet signature.", "Insert my signature snippet", "Snippet, signature.", "Semicolon Sig."] {
+        assert_eq!(typed(said).await, signature, "{said}");
+    }
+    assert_eq!(typed("Thanks for your time. Snip it, signature.").await, format!("Thanks for your time. {signature}"));
+    assert_eq!(typed("Snippet, thank you.").await, "Thank you very much for your help!");
+    assert_eq!(typed("Insert snippet meeting request.").await, "Let's schedule a quick sync to review this.");
+    assert_eq!(typed("Please use the GitHub snippet for the link.").await, "Please https://github.com for the link.");
+}

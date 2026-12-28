@@ -83,8 +83,6 @@ export interface LocalSpeechModelInfo {
   is_downloaded: boolean;
   file_path: string;
   tier?: string;
-  latency_ms?: number;
-  wer_benchmark?: string;
   quantization?: string;
   tags?: string[];
   parameters?: string;

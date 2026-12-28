@@ -185,6 +185,11 @@ This report consolidates the complete quality assurance suite for AMIYO FLOW: th
 | BUG-079 | Medium | Speech Engine | Titles Written Like This, because the vocabulary hint was a bare list of names | Whisper copies prompt style | Hint is an ordinary sentence | FIXED |
 | BUG-080 | Medium | Writing Styles | "Professional" (the default) reworded messages; one "as an email:" changed every later dictation; the preview used a separate copy of the rules | See description | Rewording only when asked by voice, applies once; preview uses the real engine | FIXED |
 | BUG-081 | Medium | Dictionary | 31 starter entries, mostly phonetic guesses, cluttered the page and diluted the hint to the speech engine | Old seeds | 11 useful names, measured; user entries kept | FIXED |
+| BUG-082 | High | Snippets | Snippets could not be used by voice: `;sig` cannot be spoken, and "semicolon sig" typed "; sig" | No spoken form was matched | "Insert snippet signature" and similar phrases, tested with spoken audio | FIXED |
+| BUG-083 | Medium | Cleanup | "in .md file" became "in.md file"; words after "e.g.", "vs.", "p.m." were capitalised; links became `HTTPS://GitHub.com` | Punctuation rules ignored names, abbreviations and links | Guarded rules, covered by tests/faithful_text.rs | FIXED |
+| BUG-084 | Medium | Recognition | "ChatGPT" typed as "chat GVD" or "chat GPT" | Spelling variants not covered | Variants added | FIXED |
+| BUG-085 | Medium | Recording | Recording carried on silently after the microphone disconnected | Stream error only logged | The dictation is finished with what was said so far. Not tested with real hardware | FIXED |
+| BUG-086 | Medium | Local models | Downloads fetched full-size files while listing compact ones; accuracy and latency figures were never measured | Wrong file name, invented figures | Compact files, real sizes, unmeasured figures removed | FIXED |
 
 ---
 

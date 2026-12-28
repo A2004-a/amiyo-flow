@@ -269,8 +269,13 @@ impl AudioEngine {
 
         // Dedicated audio capture thread that owns cpal::Stream
         let handle = thread::spawn(move || {
-            let err_fn = |err| {
+            let err_handle = app_handle.clone();
+            let err_fn = move |err| {
                 eprintln!("Audio input stream error: {}", err);
+                // The microphone was unplugged or disconnected: finish with what was said so far
+                if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                    let _ = err_handle.emit("amiyo-vad-auto-stop", ());
+                }
             };
 
             let emit_handle = app_handle.clone();

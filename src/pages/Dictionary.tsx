@@ -72,7 +72,7 @@ export const Dictionary: React.FC = () => {
         <div>
           <span className="font-semibold text-white">How Vocabulary Biasing Works:</span>
           <p className="text-slate-400 mt-0.5">
-            Words in this dictionary are passed directly to Whisper's acoustic conditioning prompt. Whenever you speak technical terms like "Tauri", "Kubernetes", or personal names like "Amiyo", the engine transcribes them with 100% spelling precision.
+            These words are given to the speech engine as hints, which helps it recognise and spell names and technical terms such as "Kubernetes". Keep the list short: a few words you really use work better than many.
           </p>
         </div>
       </div>

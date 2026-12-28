@@ -201,10 +201,6 @@ pub struct LocalSpeechModelInfo {
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
-    pub latency_ms: u32,
-    #[serde(default)]
-    pub wer_benchmark: String,
-    #[serde(default)]
     pub quantization: String,
     #[serde(default)]
     pub tags: Vec<String>,
@@ -267,20 +263,20 @@ fn is_faster_whisper_model_cached(model_id: &str) -> bool {
 /// Enumerate supported on-device Whisper models and their local presence
 pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
     let models = vec![
-        ("tiny.en", "Whisper Tiny (English)", 75, 120, "Fastest local inference (<70ms), optimal for 8GB RAM laptops", "Ultra-Lightweight", 65, "93.2%", "Q5_1 GGML / INT8", vec!["Ultra-Fast", "8GB RAM", "Low Battery"], "39M"),
-        ("base.en", "Whisper Base (English)", 142, 210, "Balanced speed and accuracy (~110ms), recommended default", "Balanced (Default)", 110, "95.8%", "Q5_1 GGML / INT8", vec!["Recommended", "High Speed", "Universal"], "74M"),
-        ("small.en", "Whisper Small (English)", 466, 600, "High-precision English technical transcription for code & terminal", "High Precision", 240, "97.9%", "Q5_0 GGML / INT8", vec!["Technical & Code", "High Precision", "Jargon"], "244M"),
-        ("base", "Whisper Base (Multilingual)", 142, 220, "Multilingual support across 99 languages: English, Hindi, Bengali, Hinglish", "Multilingual Balanced", 130, "94.5%", "Q5_1 GGML / INT8", vec!["Polyglot", "Hindi/Bengali", "Fast"], "74M"),
-        ("small", "Whisper Small (Multilingual)", 466, 650, "High-fidelity multilingual transcription with accent adaptation", "Multilingual Studio", 260, "97.4%", "Q5_0 GGML / INT8", vec!["Accents & Dialects", "Code-Switching", "Global"], "244M"),
-        ("distil-large-v3", "Whisper Distil-Large v3 (Turbo Distilled)", 756, 850, "Distilled from Large-v3; delivers 6x faster inference with 98.9% studio accuracy", "Turbo Distilled", 175, "98.9%", "Q5_K_M GGML / INT8", vec!["Turbo 6x Speed", "Flagship Benchmark", "Next-Gen"], "756M"),
-        ("large-v3-turbo", "Whisper Large v3 Turbo (Flagship Universal)", 809, 980, "State-of-the-art flagship accuracy for complex technical jargon, heavy accents & background noise", "Flagship Universal", 320, "99.3%", "Q5_K_M GGML / INT8", vec!["Flagship Universal", "Max Precision", "Noise Robust"], "809M"),
-        ("medium.en", "Whisper Medium (English)", 1530, 1200, "Deep acoustic transformer for complex academic diction & research dictation", "Advanced Academic", 420, "98.8%", "Q5_0 GGML / INT8", vec!["Deep Transformer", "Academic & Legal", "Studio"], "769M"),
-        ("medium", "Whisper Medium (Multilingual)", 1530, 1400, "Studio-grade multilingual fidelity with automatic language detection across 99 languages", "Advanced Polyglot", 480, "98.5%", "Q5_0 GGML / INT8", vec!["99 Languages", "Auto-Translate", "Studio Audio"], "769M"),
+        ("tiny.en", "Whisper Tiny (English)", 31, 120, "The smallest and fastest model, for older computers", "Smallest", "Q5_1", vec!["English", "Fastest"], "39M"),
+        ("base.en", "Whisper Base (English)", 57, 210, "Quick and accurate for everyday dictation. Included with the Mac app", "Default", "Q5_1", vec!["English", "Fast"], "74M"),
+        ("small.en", "Whisper Small (English)", 181, 600, "Fewer mistakes than Base, especially with accents and noise, but slower", "More accurate", "Q5_1", vec!["English", "Accents", "Noise"], "244M"),
+        ("base", "Whisper Base (Multilingual)", 57, 220, "Quick recognition in many languages, including Hindi and Bengali", "Multilingual", "Q5_1", vec!["99 languages", "Fast"], "74M"),
+        ("small", "Whisper Small (Multilingual)", 181, 650, "More accurate than Base in many languages, including Hindi and Bengali", "Multilingual", "Q5_1", vec!["99 languages", "Accents"], "244M"),
+        ("distil-large-v3", "Whisper Distil-Large v3", 1449, 2000, "A faster version of the Large model, for English", "Large", "F16", vec!["English", "Large download"], "756M"),
+        ("large-v3-turbo", "Whisper Large v3 Turbo", 547, 980, "The strongest multilingual model here. Needs a fast computer", "Large", "Q5_0", vec!["99 languages", "Accents", "Noise"], "809M"),
+        ("medium.en", "Whisper Medium (English)", 514, 1200, "More accurate than Small, but clearly slower", "Large", "Q5_0", vec!["English"], "769M"),
+        ("medium", "Whisper Medium (Multilingual)", 514, 1400, "More accurate than Small in many languages, but clearly slower", "Large", "Q5_0", vec!["99 languages"], "769M"),
     ];
 
     models
         .into_iter()
-        .map(|(id, name, size, ram, desc, tier, latency, wer, quant, tags, params)| {
+        .map(|(id, name, size, ram, desc, tier, quant, tags, params)| {
             let ggml_path = find_model_file(id);
             let has_ggml = ggml_path.is_some();
             let has_fw = is_faster_whisper_model_cached(id);
@@ -301,8 +297,6 @@ pub fn list_local_speech_models() -> Vec<LocalSpeechModelInfo> {
                     String::new()
                 },
                 tier: tier.to_string(),
-                latency_ms: latency,
-                wer_benchmark: wer.to_string(),
                 quantization: quant.to_string(),
                 tags: tags.into_iter().map(|s| s.to_string()).collect(),
                 parameters: params.to_string(),
@@ -346,10 +340,9 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
     let url = if model_id == "distil-large-v3" {
         "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin".to_string()
     } else {
-        format!(
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin",
-            model_id
-        )
+        // The compact versions: a third of the size, and what the accuracy tests were run with
+        let compact = if model_id.starts_with("medium") || model_id.starts_with("large") { "q5_0" } else { "q5_1" };
+        format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model_id}-{compact}.bin")
     };
 
     let client = reqwest::Client::builder()

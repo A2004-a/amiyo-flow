@@ -300,9 +300,12 @@ pub async fn clean_transcript_routed_full(
         return Ok(text_to_clean.to_string());
     }
 
+    // Spoken snippets are swapped for a marker first, so cleanup cannot alter their text
+    let marked = mark_spoken_snippets(text_to_clean, snippets);
+
     // Step 1: Instant deterministic local pre-clean (0 MB RAM)
     let pre_cleaned = heuristic_cleanup_full_with_app(
-        text_to_clean,
+        &marked,
         remove_fillers,
         remove_repeats,
         remove_corrections,
@@ -315,7 +318,7 @@ pub async fn clean_transcript_routed_full(
     let after_dict = apply_dictionary(&pre_cleaned, dictionary);
 
     // Step 3: Snippet macro expansion
-    let after_snippets = apply_snippets(&after_dict, snippets);
+    let after_snippets = expand_marked_snippets(&apply_snippets(&after_dict, snippets), snippets);
 
     // Step 4: Formatting baseline
     let styled_baseline = if spoken_style.as_deref() == Some("AI Prompt") {
@@ -793,6 +796,18 @@ fn first_word(text: &str) -> String {
 
 fn last_word(text: &str) -> String {
     text.split_whitespace().next_back().map(bare).unwrap_or_default()
+}
+
+/// Whether the text after a dot continues a name, as in ".env" or ".NET".
+fn starts_name(after_dot: &str) -> bool {
+    after_dot.starts_with(char::is_alphanumeric)
+}
+
+/// Whether the text before a dot is an abbreviation, so the dot does not end a sentence.
+fn ends_with_abbreviation(before_dot: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)(?:^|[^a-z.])(?:[a-z](?:\.[a-z])+|etc|vs|mr|mrs|ms|dr|prof|approx)$").unwrap())
+        .is_match(before_dot)
 }
 
 fn is_number_word(word: &str) -> bool {
@@ -1536,10 +1551,10 @@ pub fn heuristic_cleanup_full_with_app(
     text = dup_commas.replace_all(&text, ",").to_string();
 
     let comma_period = COMMA_PERIOD_RE.get_or_init(|| Regex::new(r",\s*\.").unwrap());
-    text = comma_period.replace_all(&text, ".").to_string();
+    text = replace_if(comma_period, &text, ".", |_, after| !starts_name(after));
 
     let period_comma = PERIOD_COMMA_RE.get_or_init(|| Regex::new(r"\.\s*,").unwrap());
-    text = period_comma.replace_all(&text, ".").to_string();
+    text = replace_if(period_comma, &text, ".", |before, _| !ends_with_abbreviation(before));
 
     // Clean up pause commas immediately following conjunctions (e.g. "and, we can" -> "and we can")
     let conj_comma = CONJ_COMMA_RE.get_or_init(|| Regex::new(r"(?i)\b(and|but|so|or),\s+([a-zA-Z])").unwrap());
@@ -1551,7 +1566,12 @@ pub fn heuristic_cleanup_full_with_app(
 
     // Clean up spaces before punctuation
     let space_punct = SPACE_PUNCT_RE.get_or_init(|| Regex::new(r"\s+([,\.?!;:])").unwrap());
-    text = space_punct.replace_all(&text, "$1").to_string();
+    text = space_punct.replace_all(&text, |caps: &regex::Captures| {
+        let whole = caps.get(0).unwrap();
+        // The dot in "the .env file" belongs to the name
+        let part_of_name = &caps[1] == "." && starts_name(&text[whole.end()..]);
+        if part_of_name { whole.as_str().to_string() } else { caps[1].to_string() }
+    }).to_string();
 
     // 6. Sentence & Grammar Polish (Card 4: Contractions, multi-sentence capitalization, pronoun 'I', transitions, balance quotes/parens)
     if clean_sentences {
@@ -1576,7 +1596,12 @@ pub fn heuristic_cleanup_full_with_app(
         for line in text.split('\n') {
             let mut trimmed = line.trim();
             // Trim leading punctuation left behind by removed fillers (e.g. ", we can deploy" -> "we can deploy")
-            trimmed = trimmed.trim_start_matches([',', ';', ':', '.', '-', ' ']);
+            while let Some(rest) = trimmed.strip_prefix([',', ';', ':', '.', '-', ' ']) {
+                if trimmed.starts_with('.') && starts_name(rest) {
+                    break;
+                }
+                trimmed = rest;
+            }
             if trimmed.is_empty() {
                 lines.push(String::new());
                 continue;
@@ -1716,7 +1741,7 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)chargey\s+video\b", "ChatGPT"),
             (r"\b(?i)chargey\s+bt\b", "ChatGPT"),
             (r"\b(?i)chargey\b", "ChatGPT"),
-            (r"\b(?i)chat\s+gbt\b", "ChatGPT"),
+            (r"\b(?i)chat[\s-]+(?:gpt|gbt|gpd|gvd|gvt|gbd|gtp)\b", "ChatGPT"),
             (r"\b(?i)chat\s+g\s+p\s+t\b", "ChatGPT"),
             (r"\b(?i)chat\s+g\s+p\b", "ChatGPT"),
             (r"\b(?i)chat\s+jpt\b", "ChatGPT"),
@@ -2050,7 +2075,10 @@ pub fn polish_sentence_structure(input: &str) -> String {
         raw.into_iter().filter_map(|(p, r)| Regex::new(p).ok().map(|re| (re, r))).collect()
     });
     for (re, repl) in contraction_reps {
-        text = re.replace_all(&text, *repl).to_string();
+        // Web addresses are left exactly as they are
+        text = replace_if(re, &text, repl, |before, after| {
+            !after.starts_with("://") && !before.ends_with("://") && !before.ends_with("www.")
+        });
     }
 
     // 3. Ensure a space follows commas, semicolons, and colons when followed directly by a letter (pre-compiled)
@@ -2091,6 +2119,10 @@ pub fn polish_sentence_structure(input: &str) -> String {
     // 6. Sentence-boundary capitalization (pre-compiled)
     let sent_re = POLISH_SENT_RE.get_or_init(|| Regex::new(r"(?:^|[.!?]\s+)([a-z])").unwrap());
     text = sent_re.replace_all(&text, |caps: &regex::Captures| {
+        // "e.g. apples" and "5 p.m. today" carry on the same sentence
+        if caps[0].starts_with('.') && ends_with_abbreviation(&text[..caps.get(0).unwrap().start()]) {
+            return caps[0].to_string();
+        }
         caps[0].to_uppercase()
     }).to_string();
 
@@ -2260,6 +2292,77 @@ pub fn apply_dictionary(text: &str, dictionary: &[crate::db::DictionaryItem]) ->
             out.push_str(&result[last_end..]);
             result = out;
         }
+    }
+    result
+}
+
+fn snippet_marker(index: usize) -> String {
+    format!("Snippetmarker{index}")
+}
+
+/// Replaces "insert snippet signature", "insert my signature snippet" and "semicolon sig" with a marker.
+/// A snippet can be called by its trigger, or by words from its description.
+fn mark_spoken_snippets(text: &str, snippets: &[crate::db::SnippetItem]) -> String {
+    let lower = text.to_lowercase();
+    if !["snippet", "snippit", "snip it", "semicolon"].iter().any(|k| lower.contains(k)) {
+        return text.to_string();
+    }
+    let mut names: Vec<(String, usize, bool)> = Vec::new();
+    for (i, item) in snippets.iter().enumerate() {
+        if item.expansion.trim().is_empty() {
+            continue;
+        }
+        let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+        let described = words(&item.description);
+        names.push((words(&item.trigger).join(" "), i, item.trigger.trim().starts_with(';')));
+        for from in 0..described.len() {
+            for to in from + 1..=described.len() {
+                let name = described[from..to].join(" ");
+                if to - from > 1 || name.chars().count() >= 5 {
+                    names.push((name, i, false));
+                }
+            }
+        }
+    }
+    names.retain(|(name, ..)| !name.is_empty());
+    // The longest name wins: "meeting request" before "meeting"
+    names.sort_by_key(|(name, ..)| std::cmp::Reverse(name.len()));
+
+    let mut result = text.to_string();
+    for (name, i, semicolon) in names {
+        let name = regex::escape(&name).replace(' ', r"[\s,]+");
+        let word = r"(?:snippet|snippit|snip it)";
+        let mut forms = vec![
+            format!(r"(?i)\b(?:insert|add|paste|use)\s+(?:the\s+|my\s+|a\s+)?{word}[\s,:]+{name}\b"),
+            format!(r"(?i)\b(?:insert|add|paste|use)\s+(?:the\s+|my\s+|a\s+)?{name}\s+{word}\b"),
+            format!(r"(?i)(?P<lead>^\s*|[.!?,]\s+){word}[\s,:]+{name}\b"),
+        ];
+        if semicolon {
+            forms.push(format!(r"(?i)\bsemicolon[\s,]+{name}\b"));
+        }
+        for form in forms {
+            if let Ok(re) = Regex::new(&form) {
+                result = re
+                    .replace_all(&result, |caps: &regex::Captures| {
+                        format!("{}{}", caps.name("lead").map_or("", |m| m.as_str()), snippet_marker(i))
+                    })
+                    .to_string();
+            }
+        }
+    }
+    result
+}
+
+fn expand_marked_snippets(text: &str, snippets: &[crate::db::SnippetItem]) -> String {
+    let mut result = text.to_string();
+    // From the last, so marker 1 is never mistaken for the start of marker 10
+    for (i, item) in snippets.iter().enumerate().rev() {
+        let marker = snippet_marker(i);
+        if let Some(start) = result.strip_suffix(&format!("{marker}.")) {
+            // The full stop was added by cleanup, not written in the snippet
+            result = format!("{start}{marker}");
+        }
+        result = result.replace(&marker, &item.expansion);
     }
     result
 }

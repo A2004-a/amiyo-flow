@@ -323,8 +323,7 @@ fn test_local_model_enumeration() {
 
     // Verify rich telemetry metadata
     let turbo = speech_models.iter().find(|m| m.id == "large-v3-turbo").unwrap();
-    assert_eq!(turbo.tier, "Flagship Universal");
-    assert!(turbo.latency_ms > 0);
+    assert!(!turbo.tier.is_empty());
     assert!(!turbo.quantization.is_empty());
     assert!(!turbo.parameters.is_empty());
 

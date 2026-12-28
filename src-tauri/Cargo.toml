@@ -1,6 +1,6 @@
 [package]
 name = "amiyo-flow"
-version = "1.1.2"
+version = "1.1.3"
 description = "Universal AI Voice Dictation Desktop Application"
 authors = ["Amiyo Garai"]
 edition = "2021"

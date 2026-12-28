@@ -401,15 +401,7 @@ export const LocalModels: React.FC = () => {
                   </div>
 
                   {/* Telemetry Metrics Bar */}
-                  <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/5 text-[10px] font-mono">
-                    <div className="bg-zinc-950/60 p-1.5 rounded-lg border border-white/5 text-center">
-                      <span className="text-zinc-500 block text-[9px]">LATENCY</span>
-                      <span className="text-cyan-300 font-semibold">{m.latency_ms ? `~${m.latency_ms}ms` : 'Fast'}</span>
-                    </div>
-                    <div className="bg-zinc-950/60 p-1.5 rounded-lg border border-white/5 text-center">
-                      <span className="text-zinc-500 block text-[9px]">ACCURACY</span>
-                      <span className="text-emerald-300 font-semibold">{m.wer_benchmark || 'High'}</span>
-                    </div>
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5 text-[10px] font-mono">
                     <div className="bg-zinc-950/60 p-1.5 rounded-lg border border-white/5 text-center">
                       <span className="text-zinc-500 block text-[9px]">DISK</span>
                       <span className="text-zinc-300 font-semibold">{m.size_mb} MB</span>

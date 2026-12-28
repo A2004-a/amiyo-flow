@@ -55,7 +55,7 @@ export const Snippets: React.FC = () => {
             Text Expansion Snippets
           </h1>
           <p className="text-xs text-slate-400">
-            Define shorthand triggers (e.g. <kbd className="px-1 py-0.5 rounded bg-slate-800 text-cyan-300 font-mono text-[10px]">;sig</kbd>) that expand instantly upon dictation.
+            Save text you use often, then insert it by voice while you dictate.
           </p>
         </div>
         <div className="px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-xs text-cyan-300 font-mono">
@@ -67,9 +67,9 @@ export const Snippets: React.FC = () => {
       <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 flex items-start gap-3 text-xs text-slate-300">
         <Zap className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
         <div>
-          <span className="font-semibold text-white">How Snippet Expansion Works:</span>
+          <span className="font-semibold text-white">How to use a snippet:</span>
           <p className="text-slate-400 mt-0.5">
-            When you dictate a trigger like ";sig" or say your shortcut, AMIYO FLOW immediately substitutes it with your full multiline text template (email signature, links, code blocks) before inserting into the target application.
+            Say "insert snippet" and then a word from its description, for example "insert snippet signature" or "insert snippet meeting request". Clear descriptions with ordinary words are recognised best.
           </p>
         </div>
       </div>

@@ -181,24 +181,24 @@ export const Settings: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="text-xs text-slate-400 block font-medium">Whisper Model (INT8 CTranslate2)</label>
+              <label className="text-xs text-slate-400 block font-medium">Speech model</label>
               <select
                 value={settings.local_stt_model || 'base.en'}
                 onChange={(e) => updateSetting('local_stt_model', e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium"
               >
-                <option value="tiny.en">Whisper Tiny (English) — 75 MB (Fastest, Sub-200ms)</option>
-                <option value="base.en">Whisper Base (English) — 142 MB (Recommended Default)</option>
-                <option value="small.en">Whisper Small (English) — 466 MB (High Precision)</option>
-                <option value="base">Whisper Base (Multilingual) — 142 MB (English, Hindi, Bengali)</option>
-                <option value="small">Whisper Small (Multilingual) — 466 MB (Multilingual High Precision)</option>
-                <option value="distil-large-v3">Whisper Distil-Large v3 — 756 MB (Turbo Distilled)</option>
-                <option value="large-v3-turbo">Whisper Large v3 Turbo — 809 MB (Flagship Universal)</option>
-                <option value="medium.en">Whisper Medium (English) — 1530 MB (Academic Studio)</option>
-                <option value="medium">Whisper Medium (Multilingual) — 1530 MB (99 Languages)</option>
+                <option value="tiny.en">Whisper Tiny (English) — 31 MB</option>
+                <option value="base.en">Whisper Base (English) — 57 MB (Default)</option>
+                <option value="small.en">Whisper Small (English) — 181 MB (More accurate)</option>
+                <option value="base">Whisper Base (Multilingual) — 57 MB</option>
+                <option value="small">Whisper Small (Multilingual) — 181 MB</option>
+                <option value="distil-large-v3">Whisper Distil-Large v3 — 1,449 MB</option>
+                <option value="large-v3-turbo">Whisper Large v3 Turbo — 547 MB</option>
+                <option value="medium.en">Whisper Medium (English) — 514 MB</option>
+                <option value="medium">Whisper Medium (Multilingual) — 514 MB</option>
               </select>
               <p className="text-[10px] text-slate-500">
-                Executes 100% locally on CPU via faster-whisper INT8 quantization with zero cloud latency.
+                Runs on this computer. Download other models on the Local AI Models page first.
               </p>
             </div>
 
