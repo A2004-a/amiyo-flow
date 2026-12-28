@@ -1,0 +1,93 @@
+# Builds the Mac and Windows installers and attaches them to an existing draft release.
+# It never publishes: check the files on the draft, then publish it yourself.
+name: Release files
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the draft release, such as v1.1.4
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac (.dmg)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - run: sh scripts/fetch-model.sh
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --test unit_tests --test faithful_text --test ai_improve
+      - run: npm run build:mac
+      - name: Check and rename
+        run: |
+          codesign --verify --deep --strict "src-tauri/target/release/bundle/macos/AMIYO FLOW.app"
+          mkdir out
+          cp src-tauri/target/release/bundle/dmg/*.dmg out/AMIYO-FLOW-Mac.dmg
+          hdiutil verify out/AMIYO-FLOW-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          path: out/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+      - run: npm run tauri build -- --bundles nsis
+      - name: Rename
+        shell: bash
+        run: |
+          mkdir out
+          cp src-tauri/target/release/bundle/nsis/*.exe out/AMIYO-FLOW-Windows.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: out/*
+          if-no-files-found: error
+
+  attach:
+    name: Attach to the draft release
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: files
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != "true" ]; then
+            echo "Release $TAG is already public, so its files are left alone." >&2
+            exit 1
+          fi
+          cd files
+          sha256sum AMIYO-FLOW-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" AMIYO-FLOW-Mac.dmg AMIYO-FLOW-Windows.exe SHA256SUMS.txt --clobber
