@@ -40,6 +40,14 @@ fn a_corrected_name_or_phrase_replaces_the_first_one() {
         ("Send the file to Sam tomorrow. No, wait, I mean to Tom.", "Send the file to Tom tomorrow."),
         ("I want the red one, no wait, the blue one.", "I want the blue one."),
         ("Can you open the door? No, wait, the window?", "Can you open the window?"),
+        ("Call Nina, sorry, call Mira.", "Call Mira."),
+        ("Call Nina. Sorry, call Mira.", "Call Mira."),
+        ("Send the file to my boss, I mean to my assistant.", "Send the file to my assistant."),
+        ("Buy the black shoes, know the brown shoes.", "Buy the brown shoes."),
+        // Said to someone, or something new
+        ("I called Nina. Sorry, call me later.", "I called Nina. Sorry, call me later."),
+        ("He talks to my son, I mean to my son and his friends.", "He talks to my son, I mean to my son and his friends."),
+        ("Read the first page, know the last page number.", "Read the first page, know the last page number."),
     ]);
 }
 

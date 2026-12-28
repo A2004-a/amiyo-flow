@@ -126,6 +126,29 @@ fn clicks_taps_and_breathing_type_nothing() {
     }
 }
 
+/// BUG-111: after a short command, the seconds until recording stops held other people's words, which
+/// were typed instead of the command or made the app type nothing.
+#[test]
+fn short_commands_are_heard_while_others_talk() {
+    let Some(model) = model() else { return };
+    let others = speak("others", "We went down to the river and sat there for most of the afternoon talking about old times.");
+    for command in ["Stop the music.", "Call me back.", "See you tomorrow."] {
+        let mut clip: Vec<f32> = vec![0.0; 24_000];
+        clip.extend(speak("command", command));
+        clip.extend(vec![0.0; 48_000 * 3]);
+        for (sample, other) in clip.iter_mut().zip(others.iter().cycle()) {
+            *sample += other * 0.08;
+        }
+        let mut clip = audio::resample_linear(&clip, 48_000, 16_000);
+        audio::level_volume(&mut clip);
+        let clip = audio::trim_trailing_and_leading_silence(&clip, 16_000);
+        assert!(clip.len() < 16_000 * 3, "{command}: kept {} ms", clip.len() / 16);
+        let wav = audio::encode_wav_16bit_mono(&clip, 16_000).unwrap();
+        let got = stt::native::transcribe(&model, &wav, Some("auto"), Some(PROMPT)).unwrap();
+        assert_eq!(words(&got), words(command));
+    }
+}
+
 #[test]
 fn removes_non_speech_markers_but_keeps_real_text() {
     assert_eq!(stt::strip_non_speech_markers("[BLANK_AUDIO]"), "");

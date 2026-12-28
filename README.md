@@ -65,6 +65,7 @@ The Mac app already includes Base (English). The easiest way to add another mode
 
 - **Works across apps.** One hotkey starts dictation, and a small floating pill shows that it's listening.
 - **Knows your vocabulary.** Add names and technical terms so they're heard and spelled correctly.
+- **Focuses on your voice.** Words from people talking further away are mostly left out.
 - **Understands corrections.** Change your mind while speaking ("Thursday, no wait, Friday") and only the final version is typed.
 - **Spoken commands.** Say "new line", "question mark" or "scratch that". [See more](#things-you-can-say).
 - **Snippets.** Insert text you use often by saying its name.
@@ -140,15 +141,17 @@ Supported providers: NVIDIA, OpenAI (ChatGPT), Claude, Gemini, DeepSeek, Groq, O
 
 ## Accuracy and speed
 
-Version 1.1.5 with the built-in English model, on an Apple Silicon Mac:
+Version 1.1.6 with the built-in English model, on an Apple Silicon Mac:
 
 | Condition | Words wrong |
 |---|---|
-| Normal, fast or quiet speech | 1.0–1.9% |
-| Noisy room | 3.4% |
-| Other people talking | 3.2% |
+| Clear or quiet voice | 1.4–1.9% |
+| Fan noise | 2.4–2.8% |
+| Other people talking nearby | 1.6–2.3% |
+| Other people talking loudly nearby | 3.5–9.2% |
+| Long pause in the middle of a sentence | 2.8–4.0% |
 
-A typical sentence took about 0.09 seconds to recognise, or longer when the app listened twice. The test uses 40 short sentences spoken by computer voices with added noise, so results with real voices, accents and microphones will differ. To run it yourself on a Mac:
+Each range covers two sets of sentences, 319 in total, spoken by eight computer voices. Results with real voices, accents and microphones will differ. None of the recordings was cut off early. A typical sentence takes about 0.1 seconds to recognise, or longer when the app listens twice. To run a smaller test yourself on a Mac:
 
 ```bash
 sh scripts/fetch-model.sh

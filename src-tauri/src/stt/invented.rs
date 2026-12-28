@@ -105,6 +105,10 @@ pub fn shared_words(a: &str, b: &str) -> f32 {
             .collect()
     };
     let (a, b) = (words(a), words(b));
+    // "Never mind" and "Nevermind" are the same words
+    if !a.is_empty() && a.concat() == b.concat() {
+        return 1.0;
+    }
     a.iter().filter(|w| b.contains(w)).count() as f32 / a.len().max(b.len()).max(1) as f32
 }
 
@@ -169,7 +173,7 @@ mod tests {
 
     #[test]
     fn two_listens_are_compared_by_their_words() {
-        for (a, b) in [("Bye bye.", "Bye-bye!"), ("6.", "Six."), ("Please send it on Friday.", "He sent it on Friday.")] {
+        for (a, b) in [("Never mind.", "Nevermind."), ("Bye bye.", "Bye-bye!"), ("6.", "Six."), ("Please send it on Friday.", "He sent it on Friday.")] {
             assert!(shared_words(a, b) >= 0.5, "{a} {b}");
         }
         for (a, b) in [("And then we moved on.", ""), ("I'm going to go.", "Thank you."), ("", "")] {

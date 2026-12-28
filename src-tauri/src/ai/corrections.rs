@@ -233,6 +233,11 @@ fn swap_ending(sentence: &str, fix: &str, cue: &Cue) -> Option<String> {
     if cue.strong && new.len() >= 3 && old.len() >= 3 && bare(old[0]) == bare(new[0]) && bare(old[1]) == bare(new[1]) {
         return Some(format!("{} {}", old[0], new[1..].join(" ")));
     }
+    // "Call Neha, sorry, call Meera.": the same words again with another ending
+    if old.len() >= 2 && old.len() == new.len() {
+        let same = old.iter().zip(&new).take_while(|(a, b)| bare(a) == bare(b)).count();
+        return (same + 1 == old.len()).then(|| format!("{} {}", old[..same].join(" "), new[same]));
+    }
     if !(2..=4).contains(&new.len()) || old.len() <= new.len() {
         return None;
     }
@@ -241,7 +246,8 @@ fn swap_ending(sentence: &str, fix: &str, cue: &Cue) -> Option<String> {
     // "called projects, no, called clients": the repeated word shows what is meant
     let repeats = old[at..].iter().zip(&new).any(|(a, b)| bare(a) != bare(b));
     let opens = is_one_of(new[0], PREPOSITIONS) || is_one_of(new[0], &["the", "a", "an", "my", "your", "our", "his", "her", "their"]);
-    ((!opens || cue.strong || bare(old[old.len() - 1]) == bare(new[new.len() - 1])) && repeats && article(old[at]) == article(new[0])).then(|| format!("{} {} {}", old[..at].join(" "), new[0].to_lowercase(), new[1..].join(" ")))
+    let said_again = cue.names && new.len() >= 3 && is_one_of(new[0], PREPOSITIONS) && bare(old[at]) == bare(new[0]) && bare(old[at + 1]) == bare(new[1]);
+    ((!opens || cue.strong || said_again || bare(old[old.len() - 1]) == bare(new[new.len() - 1])) && repeats && article(old[at]) == article(new[0])).then(|| format!("{} {} {}", old[..at].join(" "), new[0].to_lowercase(), new[1..].join(" ")))
 }
 
 /// "I don't mean Monday, I mean Tuesday" and "not Monday, I mean Tuesday" already say what is meant.
@@ -258,7 +264,15 @@ pub fn apply_spoken_corrections(text: &str) -> String {
         Regex::new(&format!(r"(?i)[\s,.?!;—–-]+(?P<cue>{word}(?:[\s,.?!;—–-]+{word})*)\b[\s,.?!;:—–-]+")).unwrap()
     });
 
-    let mut text = text.to_string();
+    // "the black shoes, know the brown shoes": "no", when both halves name the same thing
+    static KNOW_RE: OnceLock<Regex> = OnceLock::new();
+    let know_re = KNOW_RE.get_or_init(|| Regex::new(r"(?i)\b(the \w+ )(\w+), know (the \w+ )(\w+)(?P<end>[.?!,]|$)").unwrap());
+    let mut text = know_re
+        .replace_all(text, |c: &regex::Captures| {
+            let no = if c[2].eq_ignore_ascii_case(&c[4]) { "no," } else { "know" };
+            format!("{}{}, {no} {}{}{}", &c[1], &c[2], &c[3], &c[4], &c["end"])
+        })
+        .to_string();
     let mut from = 0;
     for _ in 0..12 {
         let Some(caps) = cue_re.captures_at(&text, from) else { break };

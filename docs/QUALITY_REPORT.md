@@ -214,10 +214,21 @@ This report consolidates the complete quality assurance suite for AMIYO FLOW: th
 | BUG-108 | High | Auto-stop | With a soft voice or a quiet microphone, recording never stopped by itself (240 of 240 test recordings). With nothing said it never stopped at all | Speech was detected by a fixed loudness | The detector compares sound with the room and with the speaker's own voice (`audio/vad.rs`). In 960 simulated recordings no speaker was cut off; people talking nearby kept it going in about 2 of 60. An empty recording ends after 30 s | FIXED |
 | BUG-109 | Low | Cleanup | "main dot py", "dot env", "example dot com slash pricing" and "quote ... unquote" were typed as spoken words | No rule for them | Joined into file names, links and quotation marks; "a red dot in the corner" is left alone | FIXED |
 | BUG-110 | Medium | Settings | The language list offered other languages although the default model knows only English | No hint | The page says so and points to the multilingual models | FIXED |
+| BUG-111 | High | Speech recognition | With people talking nearby, their words were typed before or after the speaker's, and a short command such as "Stop the music" could type nothing | Silence was trimmed by comparing with the room, so talk further away was kept | Sound well below the speaker's own voice is trimmed from both ends, with 0.6 s kept for soft words. 152 sentences: wrong words fell from 94% to 2.2% when others talk for 6 s first, from 13.4% to 3.7% with loud talk nearby; soft first and last words are kept | FIXED |
+| BUG-112 | Low | Cleanup | "So, um" heard as "So, Am," stayed, and "I like it, you know what I mean?" became the question "I like it?" | No rule for either | "Am," at the start of a sentence counts as "um"; the question mark goes with the aside | FIXED |
+| BUG-113 | Medium | Dictionary | "Kubernetts" was typed although "Kubernetes" is in the dictionary | Only exact matches were replaced | A capitalised word inside a sentence that differs only in its last letters takes the dictionary spelling | FIXED |
+| BUG-114 | High | Speech recognition | "Never mind." typed nothing | The second listen wrote "Nevermind", which counted as different words | Spaces are ignored when the two are compared | FIXED ON MACOS |
+| BUG-115 | Medium | Cleanup | "Call Nina, sorry, call Mira." and "to my boss, I mean to my assistant" were not corrected | Repeated short phrases were not recognised | The repeated words show what is replaced. Of 10,787 lines of ordinary text only the three intended ones changed | FIXED |
+| BUG-116 | Low | Cleanup | "UM" in capitals stayed; "Kubernetes" was heard as "Cuba needs" | Capitals were taken for initials; no rule | "UM" and "UH" are removed; "Cuba needs" is corrected when the sentence is about servers | FIXED |
 
 ---
 
 ## 4. Semantic Version Changelog
+
+### [1.1.6] — 2026-12-28
+- Other people talking nearby no longer end up in the text, and short commands are heard over them (BUG-111).
+- Misheard "um", trailing "you know what I mean?" and dictionary names with a misheard ending are corrected (BUG-112, BUG-113).
+- Checked with 152 new sentences in eight computer voices and nine sound conditions (1,368 recordings): none was cut off and all stopped by themselves. A second set of 167 new sentences (1,336 recordings) gave the same result, with 1.4% wrong words in a clear voice and 9.2% with loud talk nearby (BUG-114 to BUG-116). Known limits: a long pause in the middle of a sentence can still be typed as a full stop.
 
 ### [1.1.5] — 2026-12-28
 - Spoken corrections work across sentences and for days, times, numbers, names, colours and more (BUG-106, BUG-107).

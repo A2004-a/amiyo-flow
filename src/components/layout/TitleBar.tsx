@@ -93,7 +93,7 @@ export const TitleBar: React.FC = () => {
           AMIYO <span className="text-cyan-400">FLOW</span>
         </span>
         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-cyan-400 border border-cyan-500/20 font-mono pointer-events-none">
-          v1.1.5
+          v1.1.6
         </span>
 
         {/* Global Live Dictation Status */}

@@ -1237,6 +1237,12 @@ pub fn heuristic_cleanup_full_with_app(
     for (re, repl) in pre_homophones {
         text = re.replace_all(&text, *repl).to_string();
     }
+    // "Cuba needs" is a country that needs something, unless the sentence is about servers
+    static ABOUT_SERVERS_RE: OnceLock<Regex> = OnceLock::new();
+    static CUBA_NEEDS_RE: OnceLock<Regex> = OnceLock::new();
+    if ABOUT_SERVERS_RE.get_or_init(|| Regex::new(r"(?i)\b(?:clusters?|deploy(?:ed|ing|ment)?|docker|containers?|pods?)\b").unwrap()).is_match(&text) {
+        text = CUBA_NEEDS_RE.get_or_init(|| Regex::new(r"(?i)\bcuba needs\b").unwrap()).replace_all(&text, "Kubernetes").to_string();
+    }
 
     // 1. Spoken self-corrections (Card 3: "no wait...", "or rather...", "make that...", "scratch that...", "I mean...", pivot backtracks)
     if remove_corrections {
@@ -1334,6 +1340,10 @@ pub fn heuristic_cleanup_full_with_app(
             ];
             raw.into_iter().filter_map(|p| Regex::new(p).ok()).collect()
         });
+        // An "um" at the start of a sentence is often heard as "Am,"
+        static MISHEARD_UM_RE: OnceLock<Regex> = OnceLock::new();
+        let misheard_um = MISHEARD_UM_RE.get_or_init(|| Regex::new(r"(?P<start>^\s*|[.?!]\s+|\b[Ss]o,?\s+)[Aa]m,\s").unwrap());
+        text = misheard_um.replace_all(&text, "${start}um, ").to_string();
         for re in filler_patterns {
             // A filler between two commas takes both with it: "to, uh, deploy" -> "to deploy"
             let mut out = String::with_capacity(text.len());
@@ -1341,7 +1351,7 @@ pub fn heuristic_cleanup_full_with_app(
             for m in re.find_iter(&text) {
                 // "the ER", "ERR": initials, not a hesitation
                 let letters = m.as_str().trim_end_matches(',');
-                if letters.len() > 1 && letters.chars().all(|c| c.is_ascii_uppercase()) {
+                if letters.len() > 1 && letters.chars().all(|c| c.is_ascii_uppercase()) && !matches!(letters, "UM" | "UMM" | "UH" | "UHM") {
                     continue;
                 }
                 let kept = &text[last..m.start()];
@@ -1382,6 +1392,12 @@ pub fn heuristic_cleanup_full_with_app(
                 last = m.end();
                 if after.starts_with(',') {
                     last += text[last..].find(',').unwrap() + 1;
+                }
+                // "I like it, you know what I mean?": the question goes with the aside
+                let sentence = out.rsplit(['.', '?', '!']).next().unwrap_or_default().trim();
+                if after.starts_with('?') && phrase.starts_with("you know") && !sentence.is_empty() && !is_interrogative_sentence(sentence) {
+                    last += text[last..].find('?').unwrap() + 1;
+                    out.push('.');
                 }
                 if !out.is_empty() && !text[last..].starts_with([' ', '.', '?', '!', ';']) {
                     out.push(' ');
@@ -2407,8 +2423,33 @@ pub fn apply_dictionary(text: &str, dictionary: &[crate::db::DictionaryItem]) ->
             out.push_str(&result[last_end..]);
             result = out;
         }
+        if one_word && replacement.starts_with(char::is_uppercase) {
+            result = correct_name_ending(&result, word, replacement);
+        }
     }
     result
+}
+
+/// "Kubernetts" and "Kubernet" are "Kubernetes" with its last letters misheard. Only for a word the
+/// engine took for a name as well (a capital inside the sentence), so ordinary words stay.
+fn correct_name_ending(text: &str, word: &str, replacement: &str) -> String {
+    let known: Vec<char> = word.to_lowercase().chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut opens_sentence = true;
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let heard = piece.trim_matches(|c: char| !c.is_alphanumeric());
+        let letters: Vec<char> = heard.to_lowercase().chars().collect();
+        let same = known.iter().zip(&letters).take_while(|(a, b)| a == b).count();
+        let (left, extra) = (known.len() - same, letters.len() - same);
+        let near = same >= 7 && (1..=2).contains(&left) && extra <= 2;
+        if near && !opens_sentence && heard.starts_with(char::is_uppercase) && letters.iter().all(|c| c.is_alphabetic()) {
+            out.push_str(&piece.replacen(heard, replacement, 1));
+        } else {
+            out.push_str(piece);
+        }
+        opens_sentence = piece.trim_end().ends_with(['.', '?', '!', ':']);
+    }
+    out
 }
 
 fn snippet_marker(index: usize) -> String {

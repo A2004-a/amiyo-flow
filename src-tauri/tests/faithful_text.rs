@@ -304,6 +304,9 @@ fn common_mishearings_are_spelled_correctly() {
         ("I installed Docker and Kubernets on my laptop.", "I installed Docker and Kubernetes on my laptop."),
         ("Push the code to jit-hud when the tests pass.", "Push the code to GitHub when the tests pass."),
         ("Open Anti gravity and start a new project.", "Open Antigravity and start a new project."),
+        ("Move the cluster to Cuba needs today.", "Move the cluster to Kubernetes today."),
+        ("What Cuba needs today is rain.", "What Cuba needs today is rain."),
+        ("How can you UM help me with this?", "How can you help me with this?"),
         ("I used deep-seat for maths.", "I used DeepSeek for maths."),
         ("My flight leaves at 6.30 in the morning.", "My flight leaves at 6:30 in the morning."),
     ] {
@@ -323,5 +326,42 @@ fn spoken_lines_and_paragraphs_work() {
         ("She added a new line of shoes.", "She added a new line of shoes."),
     ] {
         assert_eq!(heuristic_cleanup(heard), want);
+    }
+}
+
+#[test]
+fn a_misheard_um_and_a_trailing_aside_are_cleaned() {
+    for (said, expected) in [
+        ("So, Am, what do you think about it?", "So what do you think about it?"),
+        ("Am, I think we should start now.", "I think we should start now."),
+        ("I like the way you did it, you know what I mean?", "I like the way you did it."),
+        ("Am I late?", "Am I late?"),
+        ("I am, as you know, very busy.", "I am, as you know, very busy."),
+        ("Do you know what I mean?", "Do you know what I mean?"),
+    ] {
+        assert_eq!(heuristic_cleanup(said), expected);
+    }
+}
+
+/// BUG-113: a name from the dictionary was typed with its last letters wrong.
+#[test]
+fn a_dictionary_name_with_a_misheard_ending_is_spelled_right() {
+    let dictionary: Vec<_> = ["Kubernetes", "Convention Hall", "Marguerite"]
+        .iter()
+        .map(|w| amiyo_flow_lib::db::DictionaryItem {
+            id: w.to_string(),
+            word: w.to_string(),
+            replacement: w.to_string(),
+            category: "Names".into(),
+            created_at: String::new(),
+        })
+        .collect();
+    for (heard, expected) in [
+        ("Deploy the new image to Kubernetts.", "Deploy the new image to Kubernetes."),
+        ("Move it to Kubernet, please.", "Move it to Kubernetes, please."),
+        ("I met Margueritte today.", "I met Marguerite today."),
+        ("The conventional way works.", "The conventional way works."),
+    ] {
+        assert_eq!(amiyo_flow_lib::ai::apply_dictionary(heard, &dictionary), expected);
     }
 }

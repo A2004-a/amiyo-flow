@@ -551,12 +551,19 @@ pub fn trim_trailing_and_leading_silence(samples: &[f32], sample_rate: u32) -> V
         (Some(first), Some(last)) if last >= first => {
             // Keep 200ms leading padding (10 frames)
             let lead_frames = 10.min(first);
-            let start_frame = first - lead_frames;
-            let start_sample = start_frame * frame_size;
+            let mut start_frame = first - lead_frames;
 
             // Keep 300ms trailing padding (15 frames)
             let trail_frames = 15;
-            let end_frame = (last + 1 + trail_frames).min(frame_energies.len());
+            let mut end_frame = (last + 1 + trail_frames).min(frame_energies.len());
+
+            // People talking further away also pass the threshold. After a short command, the seconds
+            // until recording stops would hold more of their words than of the speaker's.
+            if let Some((first, last)) = speaker_span(&frame_energies) {
+                start_frame = start_frame.max(first.saturating_sub(30)); // 600 ms, for a soft first or last word
+                end_frame = end_frame.min(last + 1 + 30);
+            }
+            let start_sample = start_frame * frame_size;
             let end_sample = (end_frame * frame_size).min(samples.len());
 
             if end_sample > start_sample {
@@ -568,6 +575,22 @@ pub fn trim_trailing_and_leading_silence(samples: &[f32], sample_rate: u32) -> V
         _ => samples.to_vec(),
     }
 }
+
+/// First and last 20 ms frame in which the person at the microphone speaks, judged by their loudness.
+fn speaker_span(energies: &[f32]) -> Option<(usize, usize)> {
+    let mut sorted = energies.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let loud = *sorted.get(10)? * 0.1;
+    let (count, sum) = energies.iter().filter(|&&e| e >= loud).fold((0, 0.0), |(n, sum), e| (n + 1, sum + e));
+    let own_voice = sum / count as f32 * OWN_VOICE_SHARE;
+    // Three frames in a row, so that a click does not count
+    let mut runs = energies.windows(3).enumerate().filter(|(_, w)| w.iter().all(|&e| e >= own_voice)).map(|(i, _)| i);
+    let first = runs.next()?;
+    Some((first, runs.next_back().unwrap_or(first) + 2))
+}
+
+/// Sound 14 dB below the speaker's voice, for more than half a second, is someone else or the room.
+const OWN_VOICE_SHARE: f32 = 0.04;
 
 /// Applies commercial-grade acoustic pre-processing and background noise suppression:
 /// 1. 2nd-order Butterworth High-Pass Filter (85Hz) with -12dB/octave slope (eliminates AC hum, table knocks, fan rumble)
