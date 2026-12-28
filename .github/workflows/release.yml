@@ -26,7 +26,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: sh scripts/fetch-model.sh
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --test unit_tests --test faithful_text --test ai_improve
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib --test unit_tests --test faithful_text --test spoken_corrections --test ai_improve
       - run: npm run build:mac
       - name: Check and rename
         run: |
