@@ -6,12 +6,14 @@
 
 **Speak instead of typing, in any app. Your voice stays on your computer.**
 
-![Version](https://img.shields.io/badge/version-1.1.4-3b82f6)
-![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0ea5e9)
+[![Latest version](https://img.shields.io/github/v/release/A2004-a/amiyo-flow?label=version&color=3b82f6)](https://github.com/A2004-a/amiyo-flow/releases/latest)
 [![CI](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml)
-![License](https://img.shields.io/badge/license-MIT-22c55e)
+[![License](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
 
-[Download](#download) · [Install](#install) · [How to use it](#how-to-use-it) · [AI improvement](#improve-your-text-with-ai-optional) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+[![Download for Mac](https://img.shields.io/badge/Download_for_Mac-.dmg-3b82f6?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Mac.dmg)
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-.exe-0ea5e9?style=for-the-badge)](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Windows.exe)
+
+[All downloads](#download) · [Install](#install) · [How to use it](#how-to-use-it) · [AI improvement](#improve-your-text-with-ai-optional) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
 <img src="docs/screenshots/dashboard.jpg" alt="The AMIYO FLOW dashboard" width="900">
 
@@ -29,15 +31,16 @@ This runs on your computer, without an AI service. It removes slips like these a
 
 ## Download
 
-| Download | File type | For | Size |
-|---|---|---|---|
-| [**AMIYO FLOW for Mac**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Mac.dmg) | `.dmg` | macOS 11 or newer, Apple Silicon (M1 or newer) | 62 MB |
-| [**AMIYO FLOW for Windows**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Windows.exe) | `.exe` | Windows 10 or 11, 64-bit | 5 MB |
-| [Source code](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.zip) | `.zip` | Building it yourself | 6 MB |
-| [Source code](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.tar.gz) | `.tar.gz` | Building it yourself | 6 MB |
-| [Checksums](https://github.com/A2004-a/amiyo-flow/releases/latest/download/SHA256SUMS.txt) | `.txt` | Checking that a download isn't damaged | 1 KB |
+| File | For | Size |
+|---|---|---|
+| [**AMIYO-FLOW-Mac.dmg**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Mac.dmg) | macOS 11 or newer, Apple Silicon (M1 or newer) | 62&nbsp;MB |
+| [**AMIYO-FLOW-Windows.exe**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Windows.exe) | Windows 10 or 11, 64-bit | 5&nbsp;MB |
+| [SHA256SUMS.txt](https://github.com/A2004-a/amiyo-flow/releases/latest/download/SHA256SUMS.txt) | Checking that a download isn't damaged | 1&nbsp;KB |
+| Source code: [.zip](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.zip) or [.tar.gz](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.tar.gz) | Building it yourself | 1.3&nbsp;MB |
 
-After downloading, follow the steps for [Mac](#macos) or [Windows](#windows). Speech recognition is included on Mac. On Windows, you install it separately.
+These links always give you the newest version. See [what's new](https://github.com/A2004-a/amiyo-flow/releases/latest).
+
+Speech recognition is included on Mac. On Windows, [you install it separately](#windows).
 
 <details>
 <summary><b>Speech model files (.bin)</b></summary>
@@ -46,15 +49,15 @@ The Mac app already includes Base (English). The easiest way to add another mode
 
 | Model | Languages | Good for | Size | File |
 |---|---|---|---|---|
-| Tiny | English | Older computers | 31 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin) |
-| **Base** | English | Everyday dictation | 57 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin) |
-| Small | English | Accents and noise, but slower | 181 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin) |
-| Medium | English | More accurate than Small, but clearly slower | 514 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin) |
-| Base | 99 languages | Quick dictation, including Hindi and Bengali | 57 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin) |
-| Small | 99 languages | More accurate than Base, but slower | 181 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) |
-| Medium | 99 languages | More accurate than Small, but clearly slower | 514 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin) |
-| Large v3 Turbo | 99 languages | The strongest multilingual model, for fast computers | 547 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) |
-| Distil-Large v3 | English | A faster version of the Large model | 1.4 GB | [Download](https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin) |
+| Tiny | English | Older computers | 31&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin) |
+| **Base** | English | Everyday dictation | 57&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin) |
+| Small | English | Accents and noise, but slower | 181&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin) |
+| Medium | English | More accurate than Small, but clearly slower | 514&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin) |
+| Base | 99 languages | Quick dictation, including Hindi and Bengali | 57&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin) |
+| Small | 99 languages | More accurate than Base, but slower | 181&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) |
+| Medium | 99 languages | More accurate than Small, but clearly slower | 514&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin) |
+| Large v3 Turbo | 99 languages | The strongest multilingual model, for fast computers | 547&nbsp;MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) |
+| Distil-Large v3 | English | A faster version of the Large model | 1.4&nbsp;GB | [Download](https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin) |
 
 </details>
 
@@ -188,6 +191,8 @@ npm install
 
 `build:mac` downloads the 60 MB speech model the first time. On a Mac, run `sh scripts/fetch-model.sh` once before using the development or backend test commands. Installers are written to `src-tauri/target/release/bundle/`.
 
+To publish a new version, create a draft release with a tag such as `v1.2.0`, then run **Release files** from the repository's **Actions** tab with that tag. It builds both installers, tests them and attaches them to the draft.
+
 <details>
 <summary>Project layout</summary>
 
@@ -198,8 +203,12 @@ npm install
 | `src-tauri/src/stt/` | Speech recognition |
 | `src-tauri/src/ai/` | Text cleanup, Ollama and cloud providers |
 | `src-tauri/src/input/` | Typing into other apps |
+| `src-tauri/src/security/` | API key storage and the network log |
 | `src-tauri/src/db/` | Local SQLite database |
+| `src-tauri/tests/` | Backend tests |
+| `scripts/` | Speech model download |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [quality report](docs/QUALITY_REPORT.md) |
+| `.github/workflows/` | Automatic tests and release builds |
 
 </details>
 

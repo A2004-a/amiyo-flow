@@ -25,8 +25,8 @@ AMIYO FLOW is a commercial-grade, universal AI voice typing desktop application 
    - Lazy model loading, on-demand memory deallocation, and staged inference to prevent simultaneous OOM memory exhaustion.
 5. **Integrity & Verification**:
    - Never claim a feature is working without automated or documented test evidence.
-   - Maintain the feature registry (`docs/FEATURE_REGISTRY.md`) covering all 124 features (F001–F124).
-   - Track every defect in `docs/BUG_TRACKER.md` with root cause, reproduction, and verified fix.
+   - Maintain the feature registry in `docs/QUALITY_REPORT.md`, covering all 124 features (F001–F124).
+   - Track every defect in `docs/QUALITY_REPORT.md` with root cause, reproduction, and verified fix.
    - Never leave non-functional buttons, fake data, or unhandled errors.
 
 ---
@@ -35,41 +35,38 @@ AMIYO FLOW is a commercial-grade, universal AI voice typing desktop application 
 
 ```
 amiyo-flow/
-├── AGENTS.md                  # Permanent project rules and architectural contract
-├── docs/                      # Complete technical and release documentation suite
-│   ├── ARCHITECTURE.md        # Deep system design, thread models, IPC contracts
-│   ├── FEATURE_REGISTRY.md    # Master registry for all 124 features (F001-F124)
-│   ├── FEATURE_TEST_RESULTS.md# Comprehensive test evidence log
-│   ├── BUG_TRACKER.md         # Structured bug tracker with reproduction & fixes
-│   ├── REGRESSION_TESTS.md    # Automated regression test suite definition
-│   ├── SECURITY_AUDIT.md      # Local security, keyless isolation, DB hardening
-│   ├── PERFORMANCE_REPORT.md  # Benchmarks: CPU, memory, latency, model load
-│   ├── OFFLINE_AUDIT.md       # Zero-network verification proofs & audit protocol
-│   ├── PLATFORM_COMPATIBILITY.md # Windows 10/11 and macOS matrices
-│   ├── IMPLEMENTATION_ROADMAP.md # Phase-by-phase implementation sequence
-│   ├── RELEASE_CHECKLIST.md   # Production verification checklist
-│   └── CHANGELOG.md           # Semantic version release notes
-├── src-tauri/                 # Rust Native Desktop Backend
-│   ├── src/
-│   │   ├── main.rs            # Desktop entrypoint
-│   │   ├── lib.rs             # Application setup, single-instance, tray, hotkey
-│   │   ├── commands.rs        # All Tauri IPC command handlers
-│   │   ├── audio/             # Native cpal capture, 16kHz resampling, VAD
-│   │   ├── stt/               # Local whisper.cpp engine & model manager
-│   │   ├── ai/                # Local llama.cpp engine & context-aware cleaner
-│   │   ├── input/             # Win32 SendInput & macOS universal text injection
-│   │   └── db/                # Local SQLite persistence (history, dict, snippets)
-│   ├── tests/                 # Rust unit and integration test suites
-│   ├── Cargo.toml             # Rust dependencies and compiler optimizations
-│   └── tauri.conf.json        # Tauri 2 dual-window configuration
-├── src/                       # React 18/19 + TypeScript + Tailwind Frontend
-│   ├── components/            # Reusable UI widgets, titlebar, sidebar, visualizer
-│   ├── pages/                 # 10 dedicated application screens
-│   ├── stores/                # Zustand reactive state stores
-│   ├── lib/                   # Tauri invoke wrappers and mock fallback
-│   ├── test/                  # Vitest frontend unit tests
-│   └── index.css              # Custom styling, dark mode, glassmorphism
+├── README.md                  # Download, setup and usage
+├── AGENTS.md                  # Project rules (this file)
+├── .github/                   # Issue forms, tests on every push, release builds
+├── docs/
+│   ├── ARCHITECTURE.md        # System design
+│   ├── QUALITY_REPORT.md      # Features, tests, bugs and changelog
+│   └── screenshots/           # Pictures used in the README
+├── public/                    # App logo
+├── scripts/fetch-model.sh     # Downloads the speech model bundled with the Mac app
+├── src/                       # Interface (React, TypeScript, Tailwind)
+│   ├── components/            # Title bar, sidebar, pill, visualizer
+│   ├── pages/                 # One file per screen
+│   ├── stores/                # Zustand state
+│   ├── lib/                   # Calls to the backend, with a browser preview fallback
+│   ├── types/                 # Shared types
+│   └── test/                  # Interface tests
+└── src-tauri/                 # Native app (Rust, Tauri 2)
+    ├── src/
+    │   ├── lib.rs             # Setup, tray, hotkey, single instance
+    │   ├── commands.rs        # Commands the interface can call
+    │   ├── audio/             # Recording, resampling, speech detection
+    │   ├── stt/               # Speech recognition and model downloads
+    │   ├── ai/                # Text cleanup, Ollama and cloud providers
+    │   ├── input/             # Typing into other apps
+    │   ├── security/          # API key storage and network log
+    │   └── db/                # Local database
+    ├── examples/accuracy.rs   # Accuracy and speed test
+    ├── tests/                 # Backend tests
+    └── tauri.conf.json        # App and window settings
 ```
+
+Installers are never committed. They are built by `.github/workflows/release.yml` and published on GitHub Releases. Keep local copies in `release/`, which git ignores.
 
 ---
 
@@ -82,4 +79,4 @@ For every feature $F_{xxx}$:
 4. **STATIC AUDIT**: Run `cargo check`, `npm run build`, and ESLint.
 5. **AUTOMATED TEST**: Execute unit tests (`cargo test`, `npm test`).
 6. **BUG DETECTION & FIX**: Assign unique Bug ID, fix root cause, verify.
-7. **VERIFY & DOCUMENT**: Update `FEATURE_REGISTRY.md`, `FEATURE_TEST_RESULTS.md`, and `CHANGELOG.md`.
+7. **VERIFY & DOCUMENT**: Update the feature, test and changelog sections of `docs/QUALITY_REPORT.md`.

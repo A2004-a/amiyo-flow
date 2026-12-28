@@ -46,5 +46,8 @@ lerna-debug.log*
 .DS_Store
 Thumbs.db
 
-# Installers are build output
+# Installers are published on GitHub Releases, not stored in git
+release/
 *.dmg
+*.exe
+*.msi
