@@ -11,37 +11,52 @@
 [![CI](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-22c55e)
 
+[Install](#install) · [How to use it](#how-to-use-it) · [AI improvement](#improve-your-text-with-ai-optional) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+
 <img src="docs/screenshots/dashboard.jpg" alt="The AMIYO FLOW dashboard" width="900">
 
 </div>
 
-AMIYO FLOW is a desktop dictation app. Press a hotkey, say what you want to write, and it turns your speech into clean text for the app you're using. Speech recognition runs on your own computer, so it works without an internet connection.
+Press a hotkey, speak, and AMIYO FLOW types clean text into the app you're using: email, chat, documents or code. Speech recognition runs on your own computer, so it works without an internet connection.
+
+## See the difference
+
+| You say | AMIYO FLOW types |
+|---|---|
+| "So, **um**, can you send me **the** the report by **Friday, no wait**, Thursday? **I**, I need it for the client meeting." | Can you send me the report by Thursday? I need it for the client meeting. |
+
+This runs on your computer, without an AI service. It removes slips like these and leaves ordinary sentences in your own words.
 
 ## Features
 
-- **Works across apps.** Dictate with one hotkey, and a small floating pill shows that it's listening.
-- **Offline by default.** On a Mac, speech is recognised on your device by the built-in whisper.cpp engine.
-- **Listens again when unsure.** If background noise makes a sentence unclear, the Mac app checks it again and keeps the more confident result.
-- **Cleans up, without rewriting you.** It removes "um", stutters and false starts, and fixes punctuation, while ordinary sentences keep your words.
-- **Optional AI polish.** Add your own API key from NVIDIA, OpenAI or another provider, and an AI model improves the text. Your voice isn't sent.
-- **Knows your vocabulary.** Add names and technical terms to help it hear and spell them correctly.
+- **Works across apps.** One hotkey starts dictation, and a small floating pill shows that it's listening.
+- **Knows your vocabulary.** Add names and technical terms so they're heard and spelled correctly.
+- **Spoken commands.** Say "new line", "question mark" or "scratch that". [See more](#things-you-can-say).
 - **Snippets.** Insert text you use often by saying its name.
 - **Writing styles.** Professional, Casual, Developer, Academic, AI Prompt or Raw.
 - **Meeting notes.** Record longer sessions and get a summary, decisions and action items.
+- **Optional AI polish.** Use your own API key from NVIDIA, OpenAI or another provider to improve the text further.
 
-## Screenshots
+**Choose what gets cleaned up**
 
-| Live Studio | Writing Styles |
-|---|---|
-| ![Live Studio: record and compare raw and cleaned text](docs/screenshots/live-studio.jpg) | ![Writing Styles: choose how speech is cleaned](docs/screenshots/writing-styles.jpg) |
-| **Dictionary** | **Privacy Center** |
-| ![Dictionary: names and technical terms](docs/screenshots/dictionary.jpg) | ![Privacy Center: network log and data deletion](docs/screenshots/privacy-center.jpg) |
+<img src="docs/screenshots/writing-styles.jpg" alt="Switches for filler words, stutters, self-corrections and sentence cleanup, each with an example" width="800">
+
+**See where your text is processed**
+
+<img src="docs/screenshots/privacy-center.jpg" alt="Privacy Center: a log showing where each step was processed" width="800">
 
 ## Install
 
-### macOS 11 or newer (Apple Silicon)
+| | macOS | Windows |
+|---|---|---|
+| Version | macOS 11 or newer, Apple Silicon | Windows 10 or 11, 64-bit |
+| Speech recognition | Built in | Needs whisper.cpp or faster-whisper |
+| Second listen when background noise makes speech unclear | Yes | No |
+| Installer | Build it yourself for now | From GitHub, or build it yourself |
 
-There is no ready-made download yet, so [build the installer](#build-from-source) first. Then:
+### macOS
+
+There is no ready-made download yet, so [build the installer](#build-from-source) first. You need a Mac with Apple Silicon (M1 or newer).
 
 1. Open `AMIYO FLOW_1.1.4_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
 2. The app isn't notarized by Apple. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
@@ -52,7 +67,7 @@ Speech recognition and an English model are included. For other languages, downl
 
 > After installing a new version, macOS may ask for both permissions again. If typing stops working, remove AMIYO FLOW from the Accessibility list and add it again.
 
-### Windows 10 / 11
+### Windows
 
 Download the installer from the latest successful [CI run](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml), under **Artifacts** (you need to be signed in to GitHub), or [build it yourself](#build-from-source).
 
@@ -149,7 +164,8 @@ npm install
 
 `build:mac` downloads the 60 MB speech model the first time. On a Mac, run `sh scripts/fetch-model.sh` once before using the development or backend test commands. Installers are written to `src-tauri/target/release/bundle/`.
 
-## Project layout
+<details>
+<summary>Project layout</summary>
 
 | Folder | Contents |
 |---|---|
@@ -160,6 +176,8 @@ npm install
 | `src-tauri/src/input/` | Typing into other apps |
 | `src-tauri/src/db/` | Local SQLite database |
 | `docs/` | [Architecture](docs/ARCHITECTURE.md) and [quality report](docs/QUALITY_REPORT.md) |
+
+</details>
 
 ## Contributing
 
