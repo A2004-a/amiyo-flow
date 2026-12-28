@@ -1,6 +1,7 @@
 // Local On-Device Speech Recognition Engine (whisper.cpp architecture)
 // Operates 100% locally with ZERO external network calls during transcription.
 
+mod invented;
 #[cfg(target_os = "macos")]
 pub mod native;
 
@@ -408,6 +409,27 @@ pub async fn download_speech_model(model_id: &str) -> Result<String, String> {
     Ok(target_path.to_string_lossy().to_string())
 }
 
+fn decode_wav(wav_bytes: &[u8]) -> Result<Vec<f32>, String> {
+    let mut reader =
+        hound::WavReader::new(std::io::Cursor::new(wav_bytes)).map_err(|e| format!("Invalid audio: {}", e))?;
+    let spec = reader.spec();
+    if spec.sample_rate != 16_000 || spec.channels != 1 || spec.bits_per_sample != 16 {
+        return Err(format!("Expected 16 kHz mono 16-bit audio, got {:?}", spec));
+    }
+    reader
+        .samples::<i16>()
+        .map(|s| s.map(|v| v as f32 / 32768.0).map_err(|e| format!("Invalid audio: {}", e)))
+        .collect()
+}
+
+/// Removes text that an external engine made up from a clip without speech.
+fn only_if_said(text: String, wav_bytes: &[u8]) -> String {
+    match decode_wav(wav_bytes) {
+        Ok(samples) if invented::examine(&samples).did_not_say(&text, None) => String::new(),
+        _ => text,
+    }
+}
+
 /// 100% On-Device Transcription Engine
 /// Strictly operates without external network requests.
 pub async fn transcribe_audio(
@@ -457,7 +479,7 @@ pub async fn transcribe_audio(
     if let Some(cli_path) = find_local_whisper_cli() {
         if let Some(model_file) = model_file.as_ref() {
             match run_local_whisper_cli(&cli_path, model_file, &wav_bytes, language, dictionary_prompt).await {
-                Ok(t) => return Ok(strip_non_speech_markers(&t)),
+                Ok(t) => return Ok(only_if_said(strip_non_speech_markers(&t), &wav_bytes)),
                 Err(e) => {
                     eprintln!("Local whisper-cli failed: {}", e);
                     errors.push(e);
@@ -472,7 +494,7 @@ pub async fn transcribe_audio(
     if let Some(python_path) = find_python() {
         match run_faster_whisper(&python_path, model_name, &wav_bytes, language, dictionary_prompt).await {
             Ok(t) => {
-                return Ok(t.trim().to_string());
+                return Ok(only_if_said(t.trim().to_string(), &wav_bytes));
             }
             Err(e) => {
                 eprintln!("Local faster-whisper failed: {}", e);

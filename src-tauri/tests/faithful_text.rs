@@ -69,7 +69,6 @@ fn ordinary_sentences_are_left_alone() {
         "However hard you try, it stays.",
         "When the meeting ends, call me.",
         "What a beautiful day.",
-        "Look at google dot com.",
         "The button is blue, change the button to green.",
     ];
     let damaged: Vec<String> = sentences

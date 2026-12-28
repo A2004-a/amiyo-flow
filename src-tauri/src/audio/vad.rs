@@ -1,6 +1,6 @@
 /// Local Voice Activity Detection (VAD) Engine
-/// Implements frame-based Short-Time Energy (STE) and Zero-Crossing Rate (ZCR)
-/// with adaptive ambient noise tracking and silence duration detection.
+/// Decides, frame by frame, whether the user is speaking, and when they have finished.
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone)]
 pub struct VadConfig {
@@ -16,137 +16,118 @@ impl Default for VadConfig {
         Self {
             sample_rate: 16000,
             frame_size_ms: 30, // 30ms frames (480 samples at 16kHz)
-            energy_threshold_ratio: 2.5,
+            energy_threshold_ratio: 4.0,
             zcr_speech_threshold: 0.08,
             silence_cutoff_ms: 2500, // 2.5s silence stops dictation (conversational 2 to 3s wait)
         }
     }
 }
 
+/// Loudness of the last three seconds, enough to hold a pause between words.
+const RECENT_FRAMES: usize = 100;
+/// Nothing said at all: give up instead of recording forever.
+const NOTHING_SAID_MS: u64 = 30_000;
+/// Shorter sounds, such as a cough or a click, are not yet dictation.
+const ENOUGH_SPEECH_MS: u64 = 240;
+/// Bridges the short gaps between words.
+const SPEECH_HANGOVER_MS: u64 = 400;
+/// Sound more than 10 dB below the speaker's voice is the room or someone further away. Measured with
+/// speakers who drop to half their volume: none was cut off, and nearby talk rarely kept it going.
+const VOICE_SHARE: f32 = 0.1;
+/// Unbroken speech that counts as going on after a pause.
+const SPEAKING_AGAIN_MS: u64 = 90;
+/// Below this (-66 dBFS) even a whisper cannot be understood.
+const FAINTEST: f32 = 2.5e-7;
+
 pub struct VoiceActivityDetector {
     config: VadConfig,
-    noise_energy_floor: f32,
-    calibrated_frames: usize,
-    consecutive_silence_ms: u64,
-    accumulated_speech_ms: u64,
-    has_detected_speech: bool,
-    speech_hangover_remaining_ms: u64,
+    recent: VecDeque<f32>,
+    /// Average energy of the speaker's voice so far.
+    voice: f32,
+    speech_ms: u64,
+    silence_ms: u64,
+    elapsed_ms: u64,
+    hangover_ms: u64,
+    burst_ms: u64,
 }
 
 impl VoiceActivityDetector {
     pub fn new(config: VadConfig) -> Self {
         Self {
             config,
-            noise_energy_floor: 0.0001,
-            calibrated_frames: 0,
-            consecutive_silence_ms: 0,
-            accumulated_speech_ms: 0,
-            has_detected_speech: false,
-            speech_hangover_remaining_ms: 0,
+            recent: VecDeque::with_capacity(RECENT_FRAMES),
+            voice: 0.0,
+            speech_ms: 0,
+            silence_ms: 0,
+            elapsed_ms: 0,
+            hangover_ms: 0,
+            burst_ms: 0,
         }
     }
 
     /// Processes a chunk of 16-bit PCM audio samples.
     /// Returns (is_speech: bool, should_auto_stop: bool).
+    ///
+    /// Nothing here depends on a fixed loudness, so soft voices and quiet microphones work too:
+    /// speech must stand out from the room as it was in the last seconds, and be about as loud as
+    /// the speaker has been, which leaves out a fan that starts or people talking further away.
     pub fn process_frame(&mut self, samples: &[i16]) -> (bool, bool) {
         if samples.is_empty() {
             return (false, false);
         }
+        let count = samples.len() as f32;
+        let mean = samples.iter().map(|&s| s as f32).sum::<f32>() / count; // microphone DC offset
+        let energy = samples.iter().map(|&s| ((s as f32 - mean) / 32768.0).powi(2)).sum::<f32>() / count;
+        let frame_ms = (samples.len() as u64 * 1000).checked_div(self.config.sample_rate as u64).unwrap_or(30).max(1);
 
-        // Convert to normalized floats [-1.0, 1.0]
-        let mut sum_sq = 0.0f32;
-        let mut zero_crossings = 0usize;
-
-        for i in 0..samples.len() {
-            let s = samples[i] as f32 / 32768.0;
-            sum_sq += s * s;
-
-            if i > 0 {
-                let prev = samples[i - 1];
-                let curr = samples[i];
-                if (prev >= 0 && curr < 0) || (prev < 0 && curr >= 0) {
-                    zero_crossings += 1;
-                }
-            }
+        self.elapsed_ms += frame_ms;
+        if self.recent.len() == RECENT_FRAMES {
+            self.recent.pop_front();
         }
+        self.recent.push_back(energy);
+        let mut sorted: Vec<f32> = self.recent.iter().copied().collect();
+        sorted.sort_by(f32::total_cmp);
+        let room = sorted[sorted.len() / 10];
 
-        let energy = sum_sq / (samples.len() as f32);
-        let zcr = (zero_crossings as f32) / (samples.len() as f32);
-
-        let frame_duration_ms = if self.config.sample_rate > 0 {
-            ((samples.len() as f64 / self.config.sample_rate as f64) * 1000.0).round() as u64
-        } else {
-            30
-        };
-
-        // Ambient noise floor calibration during initial 10 frames (~300ms)
-        if self.calibrated_frames < 10 {
-            // If the user started speaking immediately upon pressing the hotkey,
-            // protect the noise floor from being artificially inflated by vocal energy.
-            let is_early_speech = energy >= 0.002 && (zcr >= 0.006 || energy >= 0.003);
-            if is_early_speech {
-                self.accumulated_speech_ms += frame_duration_ms;
-                if self.accumulated_speech_ms >= 200 {
-                    self.has_detected_speech = true;
-                }
-            } else {
-                let clamped_energy = energy.min(0.0015);
-                self.noise_energy_floor = (self.noise_energy_floor * self.calibrated_frames as f32 + clamped_energy)
-                    / ((self.calibrated_frames + 1) as f32);
-            }
-            self.calibrated_frames += 1;
-            return (self.has_detected_speech, false);
-        }
-
-        let threshold = (self.noise_energy_floor * self.config.energy_threshold_ratio).max(0.0004);
-        // Robust voice detection: when speech is already underway, be more forgiving with trailing vocal decrescendo
-        // so soft trailing words (e.g. "which features we can") are never prematurely classified as silence.
-        let effective_threshold = if self.has_detected_speech {
-            (threshold * 0.65).max(0.00025)
-        } else {
-            threshold
-        };
-        let is_speech = energy > effective_threshold && (zcr >= 0.006 || energy > effective_threshold * 1.25);
-
-        const SPEECH_HANGOVER_MS: u64 = 400; // 400ms speech hangover protects natural inter-word breathing pauses
-
+        let is_speech = energy > (room * self.config.energy_threshold_ratio).max(self.voice * VOICE_SHARE).max(FAINTEST);
         if is_speech {
-            self.accumulated_speech_ms += frame_duration_ms;
-            // Require at least 240ms of accumulated speech before auto-stop becomes eligible
-            if self.accumulated_speech_ms >= 240 {
-                self.has_detected_speech = true;
+            // Settles quickly on the first words, then follows the speaker slowly
+            let weight = if self.speech_ms < 600 { 0.2 } else { 0.03 };
+            self.voice += (energy - self.voice) * weight;
+            self.speech_ms += frame_ms;
+            self.burst_ms += frame_ms;
+            // A click or a stray syllable from across the room does not restart the wait
+            if self.burst_ms >= SPEAKING_AGAIN_MS || self.hangover_ms > 0 {
+                self.silence_ms = 0;
+                self.hangover_ms = SPEECH_HANGOVER_MS;
             }
-            self.consecutive_silence_ms = 0;
-            self.speech_hangover_remaining_ms = SPEECH_HANGOVER_MS;
+        } else if self.hangover_ms > 0 {
+            self.burst_ms = 0;
+            self.hangover_ms = self.hangover_ms.saturating_sub(frame_ms);
         } else {
-            if self.speech_hangover_remaining_ms > 0 {
-                // Within speech hangover window: bridge breathing gap without accumulating silence
-                self.speech_hangover_remaining_ms = self.speech_hangover_remaining_ms.saturating_sub(frame_duration_ms);
-            } else {
-                // Genuine sustained silence beyond hangover: accumulate towards cutoff
-                self.consecutive_silence_ms += frame_duration_ms;
-                // Adaptively drift noise floor slowly if silence persists, clamping energy spikes (e.g. keyboard clicks)
-                self.noise_energy_floor = self.noise_energy_floor * 0.96 + energy.min(0.015) * 0.04;
+            self.burst_ms = 0;
+            self.silence_ms += frame_ms;
+        }
+
+        // Someone who talks from the first instant leaves no quiet room to compare with until the first
+        // pause, so look back at what was already said
+        if self.speech_ms < ENOUGH_SPEECH_MS {
+            let said: Vec<f32> = self.recent.iter().copied().filter(|&e| e > (room * self.config.energy_threshold_ratio).max(FAINTEST)).collect();
+            if said.len() as u64 * frame_ms >= ENOUGH_SPEECH_MS {
+                self.voice = said.iter().sum::<f32>() / said.len() as f32;
+                self.speech_ms = ENOUGH_SPEECH_MS;
+                self.silence_ms = 0;
+                self.hangover_ms = SPEECH_HANGOVER_MS;
             }
         }
 
-        let should_auto_stop = self.has_detected_speech
-            && self.consecutive_silence_ms >= self.config.silence_cutoff_ms;
-
-        (is_speech, should_auto_stop)
+        let has_spoken = self.speech_ms >= ENOUGH_SPEECH_MS;
+        let wait = if has_spoken { self.config.silence_cutoff_ms } else { NOTHING_SAID_MS.max(self.config.silence_cutoff_ms) };
+        (is_speech, self.silence_ms >= wait || (!has_spoken && self.elapsed_ms >= wait))
     }
 
     pub fn reset(&mut self) {
-        self.calibrated_frames = 0;
-        self.consecutive_silence_ms = 0;
-        self.accumulated_speech_ms = 0;
-        self.has_detected_speech = false;
-        self.speech_hangover_remaining_ms = 0;
-        self.noise_energy_floor = 0.0001;
-    }
-
-    pub fn get_noise_floor(&self) -> f32 {
-        self.noise_energy_floor
+        *self = Self::new(self.config.clone());
     }
 }
 
@@ -159,12 +140,31 @@ mod tests {
         let mut vad = VoiceActivityDetector::new(VadConfig::default());
         let silence_frame = vec![0i16; 480];
 
-        // First 10 frames calibrate noise floor
         for _ in 0..15 {
             let (is_speech, auto_stop) = vad.process_frame(&silence_frame);
             assert!(!is_speech, "Silence frame should not be speech");
             assert!(!auto_stop, "Auto stop should not trigger without prior speech");
         }
+    }
+
+    /// BUG-108: with a soft voice, or when nothing was said, recording never stopped by itself.
+    #[test]
+    fn soft_voices_stop_too_and_an_empty_recording_ends() {
+        let frame = |level: f32| -> Vec<i16> { (0..480).map(|i| ((i as f32 * 0.06).sin() * level) as i16).collect() };
+        for level in [12_000.0, 1_000.0, 150.0] {
+            let mut vad = VoiceActivityDetector::new(VadConfig::default());
+            let (talk, pause) = (frame(level), frame(3.0));
+            for n in 0..100 {
+                // Two words, a short gap, and so on
+                let stop = vad.process_frame(if n % 10 < 7 { &talk } else { &pause }).1;
+                assert!(!stop, "stopped while speaking at level {level}");
+            }
+            let after = (0..200).find(|_| vad.process_frame(&pause).1);
+            assert!(after.is_some_and(|n| (90..110).contains(&n)), "level {level}: {after:?}");
+        }
+        let mut vad = VoiceActivityDetector::new(VadConfig::default());
+        let after = (0..2_000).find(|_| vad.process_frame(&frame(3.0)).1).unwrap();
+        assert!((990..1_010).contains(&after), "about 30 seconds, not {after} frames");
     }
 
     #[test]

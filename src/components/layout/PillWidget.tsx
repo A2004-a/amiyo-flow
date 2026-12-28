@@ -175,6 +175,10 @@ export const PillWidget: React.FC = () => {
           >
             {errorMessage ? errorMessage : 'Click to reset'}
           </span>
+        ) : state === 'completed' && !cleanedText ? (
+          <span className="text-[10px] leading-tight text-slate-300">
+            I didn&apos;t hear any words. Try again, a little closer to the microphone.
+          </span>
         ) : (
           <AudioVisualizer
             level={audioLevel}

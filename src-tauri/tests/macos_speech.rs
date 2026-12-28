@@ -94,6 +94,38 @@ fn silence_and_steady_noise_are_not_speech() {
     assert!(process(noise(3, 0.05)).is_none());
 }
 
+/// BUG-101: key clicks, taps and breathing were typed as "Thanks for watching. Bye bye."
+#[test]
+fn clicks_taps_and_breathing_type_nothing() {
+    let Some(model) = model() else { return };
+    let burst = |clip: &mut Vec<f32>, at: usize, length: usize, level: f32, pitch: f32, steady: bool| {
+        for (i, hiss) in noise(1, 1.0).into_iter().take(length).enumerate() {
+            let t = i as f32 / length as f32;
+            let shape = if steady { (std::f32::consts::PI * t).sin() } else { (-6.0 * t).exp() };
+            let tone = (i as f32 * pitch * std::f32::consts::TAU / 48_000.0).sin();
+            clip[at + i] += level * shape * if steady { hiss } else { (hiss + tone) / 2.0 };
+        }
+    };
+    for room in [0.0003, 0.001] {
+        let quiet_room = noise(2, room);
+        let (mut clicks, mut taps, mut breath) = (quiet_room.clone(), quiet_room.clone(), quiet_room);
+        for at in [1_000, 6_000, 79_000, 90_000] {
+            burst(&mut clicks, at, 2_400, 0.05, 180.0, false);
+        }
+        for at in [14_000, 43_000] {
+            burst(&mut taps, at, 5_800, 0.1, 110.0, false);
+        }
+        burst(&mut breath, 19_000, 33_000, 0.01, 0.0, true);
+        for (name, clip) in [("clicks", clicks), ("taps", taps), ("breath", breath)] {
+            let mut clip = audio::resample_linear(&clip, 48_000, 16_000);
+            audio::level_volume(&mut clip);
+            let clip = audio::trim_trailing_and_leading_silence(&clip, 16_000);
+            let wav = audio::encode_wav_16bit_mono(&clip, 16_000).unwrap();
+            assert_eq!(stt::native::transcribe(&model, &wav, Some("auto"), Some(PROMPT)).unwrap(), "", "{name}, room {room}");
+        }
+    }
+}
+
 #[test]
 fn removes_non_speech_markers_but_keeps_real_text() {
     assert_eq!(stt::strip_non_speech_markers("[BLANK_AUDIO]"), "");

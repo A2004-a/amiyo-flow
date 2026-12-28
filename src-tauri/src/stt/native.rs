@@ -2,7 +2,6 @@
 //! Needs no Python, Homebrew or external binary, and never touches the network.
 
 use parking_lot::Mutex;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
@@ -66,26 +65,14 @@ pub fn warmup(model_path: &Path) -> Result<(), String> {
     ensure_loaded(&mut MODEL.lock(), model_path)
 }
 
-fn decode_wav(wav_bytes: &[u8]) -> Result<Vec<f32>, String> {
-    let mut reader =
-        hound::WavReader::new(Cursor::new(wav_bytes)).map_err(|e| format!("Invalid audio: {}", e))?;
-    let spec = reader.spec();
-    if spec.sample_rate != 16_000 || spec.channels != 1 || spec.bits_per_sample != 16 {
-        return Err(format!("Expected 16 kHz mono 16-bit audio, got {:?}", spec));
-    }
-    reader
-        .samples::<i16>()
-        .map(|s| s.map(|v| v as f32 / 32768.0).map_err(|e| format!("Invalid audio: {}", e)))
-        .collect()
-}
-
 pub fn transcribe(
     model_path: &Path,
     wav_bytes: &[u8],
     language: Option<&str>,
     prompt: Option<&str>,
 ) -> Result<String, String> {
-    let mut samples = decode_wav(wav_bytes)?;
+    let mut samples = super::decode_wav(wav_bytes)?;
+    let sound = super::invented::examine(&samples);
     if samples.len() < MIN_SAMPLES {
         samples.resize(MIN_SAMPLES, 0.0);
     }
@@ -107,10 +94,11 @@ pub fn transcribe(
     let end_of_text = context.token_eot();
 
     let mut best = listen(&mut state, &samples, language, prompt, false, end_of_text)?;
+    let unsure = best.confidence < UNSURE;
     // When the engine is unsure, listen again in a different way and keep the most confident result.
     // On 600 new test recordings this removed one wrong word in six. It happens for about one
     // sentence in eleven. Silence stays silent, and long recordings are not repeated.
-    if !best.text.is_empty() && best.confidence < UNSURE && samples.len() <= MAX_REPEAT_SAMPLES {
+    if !best.text.is_empty() && unsure && samples.len() <= MAX_REPEAT_SAMPLES {
         // Without the user's words: in noise, names in the hint can replace what was really said
         let neutral = if language == "en" { NEUTRAL_PROMPT } else { "" };
         let mut delayed = vec![0.0; 4_800];
@@ -122,6 +110,21 @@ pub fn transcribe(
             no_rumble.extend_from_slice(&samples);
             crate::audio::apply_biquad_highpass(&mut no_rumble, 16_000, 150.0);
             best = best.or_better(listen(&mut state, &no_rumble, language, prompt, true, end_of_text));
+        }
+    }
+    if sound.did_not_say(&best.text, Some(best.confidence)) {
+        return Ok(String::new());
+    }
+    // Steady hum and distant voices sound "voiced" too, but a listen without any hint then hears
+    // nothing or something else. Of 600 real sentences all shared more than a fifth of their words.
+    let circles = super::invented::goes_in_circles(&best.text);
+    if !best.text.is_empty() && (sound.little_voice || circles || unsure || super::invented::sounds_familiar(&best.text)) {
+        let mut later = vec![0.0; 6_400];
+        later.extend_from_slice(&samples);
+        let again = listen(&mut state, &later, language, "", false, end_of_text)?;
+        let needed = if sound.little_voice || circles { 0.5 } else { 0.2 };
+        if super::invented::shared_words(&best.text, &again.text) < needed {
+            return Ok(String::new());
         }
     }
     Ok(best.text)

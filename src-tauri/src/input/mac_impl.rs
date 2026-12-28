@@ -9,10 +9,12 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2::rc::{autoreleasepool, Retained};
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::ClassType;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString,
-    NSPasteboardWriting, NSRunningApplication, NSWorkspace,
+    NSPanel, NSPasteboardWriting, NSRunningApplication, NSWindow, NSWindowCollectionBehavior,
+    NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSString};
 use std::thread::sleep;
@@ -28,6 +30,34 @@ extern "C" {
 }
 
 const KEY_V: u16 = 9;
+
+/// Turns the pill into a floating panel. macOS lets only panels appear over another app's
+/// full-screen window, and a panel does not take the keyboard from the app being typed in.
+pub fn make_floating_panel(window: *mut std::ffi::c_void) {
+    // SAFETY: Tauri hands out its live NSWindow, and this runs during setup on the main thread
+    let Some(window) = (unsafe { (window as *const NSWindow).as_ref() }) else { return };
+    let object: &AnyObject = window;
+    // SAFETY: NSPanel is a subclass of NSWindow that needs no more memory than the window has
+    if object.class().instance_size() >= NSPanel::class().instance_size() {
+        unsafe { AnyObject::set_class(object, NSPanel::class()) };
+        window.setStyleMask(window.styleMask() | NSWindowStyleMask::NonactivatingPanel);
+        window.setHidesOnDeactivate(false);
+    }
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    window.setLevel(25); // the menu bar's own level (NSStatusWindowLevel)
+}
+
+pub fn show_without_focus(window: *mut std::ffi::c_void) {
+    // SAFETY: Tauri hands out its live NSWindow, and the caller is on the main thread
+    if let Some(window) = unsafe { (window as *const NSWindow).as_ref() } {
+        window.orderFrontRegardless();
+    }
+}
 
 /// Whether the user has granted Accessibility access, optionally showing the system prompt.
 pub fn accessibility_trusted(prompt: bool) -> bool {
@@ -172,7 +202,7 @@ pub fn insert_text(target_pid: isize, text: &str, restore_delay_ms: u64) -> Resu
     }
     if !accessibility_trusted(true) {
         set_clipboard_text(text);
-        return Err("Copied: press Cmd+V. To type automatically, allow AMIYO FLOW under Accessibility.".to_string());
+        return Err("Copied: press Cmd+V. To type for you, AMIYO FLOW needs Accessibility access. If it is already on, remove it and add it again.".to_string());
     }
     if target_pid > 0 {
         if let Err(e) = activate_app(target_pid as i32) {

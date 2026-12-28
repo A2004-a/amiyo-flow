@@ -204,10 +204,27 @@ This report consolidates the complete quality assurance suite for AMIYO FLOW: th
 | BUG-098 | High | Accuracy | Echo and background noise caused wrong words, and a name from the dictionary could replace what was said ("The meeting room" became "Amiyo") | The first result was always used, however unsure the engine was | Unsure sentences are heard again without the word hints and with less rumble; the most confident result is kept. On 300 unseen recordings (100 sentences, 8 computer voices, 5 noise conditions) wrong words fell from 4.35% to 3.75% | FIXED (macOS) |
 | BUG-099 | Medium | Cleanup | "Dear Sam comma new line" became "Dear Sam,.", and "new paragraph" was not recognised | Full stop added after every line; command missing | Lines keep their comma; "new paragraph" added; covered by tests/faithful_text.rs | FIXED |
 | BUG-100 | Low | Dashboard | "3.6x faster" and "Fully Connected" were shown whatever the user did | Fixed text | Speed is calculated from real dictations; the label says "No setup needed" | FIXED |
+| BUG-101 | High | Speech recognition | Pressing the hotkey without speaking, or with only key clicks, taps or breathing, typed invented text such as "Thanks for watching. Bye bye." (31 of 36 test clips) | The silence check accepts 0.1 s of any sound, and Whisper makes up phrases for clips without speech | A clip with almost no voice must give believable text that stays the same on a second listen (`stt/invented.rs`). 2 of 240 varied noise clips still type something, both heavy tapping. No spoken sentence was lost out of 600. A single clipped word in a loud room, or whispering, may be ignored | FIXED |
+| BUG-102 | Medium | Pill | When no words were heard, the pill vanished without a message | It was hidden at once | It shows "No speech" and what to do | FIXED |
+| BUG-103 | Medium | macOS typing | After an update, Accessibility looks switched on but typing is refused | macOS ties the permission to the exact build when an app has no developer certificate | The message now says to remove the app from the list and add it again. The cause remains until the app is signed with a fixed certificate | PARTLY FIXED |
+| BUG-104 | High | Speech recognition | Steady hum or muffled background voices typed echoes of the app's own hint, such as "And then we moved on." (71 of 80 test clips) | Whisper repeats its hint when it hears no clear speech, and such sounds pass the voice check | Unsure, repeated or hint-like text is listened to again without a hint and dropped when the words differ: 2 of 80 new clips type something, 0 of 600 spoken sentences lost | FIXED |
+| BUG-105 | High | Pill on macOS | The pill was invisible over another app's full-screen window, and showing it took the keyboard from that app | It was an ordinary window | It is now a floating panel. Checked over a real full-screen window, which kept the keyboard | FIXED |
+| BUG-106 | High | Cleanup | "Can you reserve a table on Thursday? No, no. Wait, I mean on Friday." kept the correction, and a similar sentence became "Thursday?, I mean Friday." | Corrections were recognised only inside one sentence and only for a few fixed phrases; unclear ones were glued together | New correction step (`ai/corrections.rs`) swaps a day, time, number, month or name for the one spoken after the correction, across sentences, and leaves unclear text as said. Covered by tests/spoken_corrections.rs | FIXED |
+| BUG-107 | Medium | Cleanup | "They said no, wait for Friday." became "They for Friday." | "no, wait" with a comma missed the check for its ordinary meaning | The check ignores commas and knows "said no" | FIXED |
+| BUG-108 | High | Auto-stop | With a soft voice or a quiet microphone, recording never stopped by itself (240 of 240 test recordings). With nothing said it never stopped at all | Speech was detected by a fixed loudness | The detector compares sound with the room and with the speaker's own voice (`audio/vad.rs`). In 960 simulated recordings no speaker was cut off; people talking nearby kept it going in about 2 of 60. An empty recording ends after 30 s | FIXED |
+| BUG-109 | Low | Cleanup | "main dot py", "dot env", "example dot com slash pricing" and "quote ... unquote" were typed as spoken words | No rule for them | Joined into file names, links and quotation marks; "a red dot in the corner" is left alone | FIXED |
+| BUG-110 | Medium | Settings | The language list offered other languages although the default model knows only English | No hint | The page says so and points to the multilingual models | FIXED |
 
 ---
 
 ## 4. Semantic Version Changelog
+
+### [1.1.5] — 2026-12-28
+- Spoken corrections work across sentences and for days, times, numbers, names, colours and more (BUG-106, BUG-107).
+- Noise, breathing, hum and background voices rarely type invented words any more (BUG-101, BUG-104).
+- Auto-stop works for soft voices, and an empty recording ends by itself (BUG-108).
+- The pill shows over full-screen apps on macOS and never takes the keyboard (BUG-105).
+- Spoken file names, links and quotations are written properly (BUG-109).
 
 ### [1.0.35] — 2026-11-24
 - **NSIS Update-Mode Desktop Shortcut Invalidation & Windows Explorer Icon Cache Flush (BUG-066)**:

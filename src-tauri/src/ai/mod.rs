@@ -1,6 +1,7 @@
 // Local On-Device AI Text Intelligence Engine (llama.cpp & Heuristic NLP)
 // Operates 100% locally with ZERO external network calls.
 
+mod corrections;
 pub mod improve;
 pub mod ollama;
 pub mod providers;
@@ -846,6 +847,30 @@ fn value_kind(word: &str) -> Option<&'static str> {
     }
 }
 
+/// "main dot py" -> "main.py", "the dot env file" -> "the .env file", "example dot com slash pricing"
+/// -> "example.com/pricing". Only for endings that are not ordinary words ("the red dot in the corner").
+fn join_spoken_file_and_site_names(text: &str) -> String {
+    static HIDDEN_RE: OnceLock<Regex> = OnceLock::new();
+    static FILE_RE: OnceLock<Regex> = OnceLock::new();
+    static SITE_RE: OnceLock<Regex> = OnceLock::new();
+    static SLASH_RE: OnceLock<Regex> = OnceLock::new();
+    let hidden = HIDDEN_RE.get_or_init(|| Regex::new(r"(?i)\bdot\s+(env|gitignore)\b").unwrap());
+    let text = hidden.replace_all(text, |c: &regex::Captures| format!(".{}", c[1].to_lowercase()));
+    let file = FILE_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b([a-z0-9_-]+)\s+dot\s+(py|js|jsx|ts|tsx|json|html|css|md|txt|csv|pdf|docx|xlsx|pptx|png|jpg|jpeg|svg|mp3|mp4|zip|exe|dmg|sh|yml|yaml|toml|java|cpp|sql)\b").unwrap()
+    });
+    let text = replace_if(file, &text, "$1.$2", |_, _| true);
+    let site = SITE_RE.get_or_init(|| Regex::new(r"(?i)\b([a-z0-9-]+)\s+dot\s+(com|org|io|ai|dev)\b((?:\s+slash\s+[a-z0-9_-]+)*)").unwrap());
+    let slash = SLASH_RE.get_or_init(|| Regex::new(r"(?i)\s+slash\s+").unwrap());
+    site.replace_all(&text, |c: &regex::Captures| {
+        if matches!(c[1].to_lowercase().as_str(), "a" | "the" | "this" | "that" | "at") {
+            return c[0].to_string();
+        }
+        format!("{}.{}{}", c[1].to_lowercase(), c[2].to_lowercase(), slash.replace_all(&c[3], "/"))
+    })
+    .to_string()
+}
+
 /// `replace_all` that can look at the text before and after each match and decline it.
 fn replace_if(re: &Regex, text: &str, replacement: &str, accept: impl Fn(&str, &str) -> bool) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1215,6 +1240,7 @@ pub fn heuristic_cleanup_full_with_app(
 
     // 1. Spoken self-corrections (Card 3: "no wait...", "or rather...", "make that...", "scratch that...", "I mean...", pivot backtracks)
     if remove_corrections {
+        text = corrections::apply_spoken_corrections(&text);
         // Phrases that only ever announce a correction act anywhere. Phrases that are also ordinary
         // speech ("I would rather...", "I mean what I say") act only when set off by punctuation.
         let self_correction_regex = SELF_CORRECTION_RE.get_or_init(|| {
@@ -1225,7 +1251,7 @@ pub fn heuristic_cleanup_full_with_app(
 
         for _ in 0..5 {
             let Some(caps) = self_correction_regex.captures(&text) else { break };
-            let trigger = caps.name("weak").or(caps.name("strong")).map(|m| m.as_str().to_lowercase()).unwrap_or_default();
+            let trigger = caps.name("weak").or(caps.name("strong")).map(|m| m.as_str().to_lowercase().replace(',', "")).unwrap_or_default();
             let replacement = caps["rest"].trim().to_string();
             let before = text[..caps.get(0).unwrap().start()].trim().trim_end_matches([',', ';', '—']).trim().to_string();
             let next = first_word(&replacement);
@@ -1234,7 +1260,7 @@ pub fn heuristic_cleanup_full_with_app(
             // "there is no wait time", "we have no wait": the literal noun
             if trigger == "no wait"
                 && (matches!(next.as_str(), "time" | "times" | "list" | "period" | "for" | "at" | "until")
-                    || matches!(previous.as_str(), "is" | "was" | "has" | "have" | "had" | "with" | "be"))
+                    || matches!(previous.as_str(), "is" | "was" | "has" | "have" | "had" | "with" | "be" | "said" | "say" | "says" | "told"))
             {
                 break;
             }
@@ -1261,7 +1287,7 @@ pub fn heuristic_cleanup_full_with_app(
                     replacement
                 } else if same_kind || replacement.split_whitespace().count() <= 2 {
                     format!("{} {}", before_words[..before_words.len() - 1].join(" "), replacement)
-                } else if trigger == "or rather" {
+                } else if trigger == "or rather" || before.ends_with(['.', '?', '!']) {
                     break;
                 } else {
                     // Unclear what is being corrected: keep every word rather than guess
@@ -1435,6 +1461,7 @@ pub fn heuristic_cleanup_full_with_app(
         Regex::new(r"(?i)\bwww\s+dot\s+").unwrap()
     });
     text = www_re.replace_all(&text, "www.").to_string();
+    text = join_spoken_file_and_site_names(&text);
 
     // 5. Expand verbal punctuation, percentage, dollar, number, and quote commands
     let punct_patterns = PUNCT_PATTERNS.get_or_init(|| {
@@ -1595,9 +1622,9 @@ pub fn heuristic_cleanup_full_with_app(
 
     // Spoken quotes, parentheses, and brackets
     let quote_re = QUOTE_RE.get_or_init(|| {
-        Regex::new(r#"(?i)\bopen\s+quotes?\s+(.+?)\s+close\s+quotes?\b"#).unwrap()
+        Regex::new(r#"(?i)\b(?:open\s+quotes?\s+(.+?)\s+close\s+quotes?|quote\s+([^.?!]+?)\s+unquote)\b"#).unwrap()
     });
-    text = quote_re.replace_all(&text, "\"$1\"").to_string();
+    text = quote_re.replace_all(&text, "\"$1$2\"").to_string();
 
     let paren_re = PAREN_RE.get_or_init(|| {
         Regex::new(r#"(?i)\bopen\s+paren(?:thesis)?\s+(.+?)\s+close\s+paren(?:thesis)?\b"#).unwrap()

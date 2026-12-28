@@ -1255,15 +1255,15 @@ fn test_vad_onset_early_speech_protection_and_style_commands() {
 
     // 1. VAD Early Speech Protection during Calibration
     let mut vad = VoiceActivityDetector::new(VadConfig::default());
-    let loud_speech_frame = vec![14000i16; 480]; // Strong voiced speech frame
+    let loud_speech_frame: Vec<i16> = (0..480).map(|i| if i / 40 % 2 == 0 { 14000 } else { -14000 }).collect();
 
     // Feed loud speech during initial calibration frames (first 10 frames)
-    for _ in 0..8 {
+    for _ in 0..12 {
         vad.process_frame(&loud_speech_frame);
     }
-    // Verify loud speech does NOT inflate ambient noise floor
-    let noise_floor = vad.get_noise_floor();
-    assert!(noise_floor <= 0.005, "Loud speech during calibration must not inflate noise floor (got {})", noise_floor);
+    // Speaking from the very first moment must not be mistaken for the noise of the room
+    let stopped_after = (0..200).find(|_| vad.process_frame(&vec![0i16; 480]).1);
+    assert!(stopped_after.is_some_and(|n| (75..110).contains(&n)), "stopped after {stopped_after:?} frames");
 
     // 2. Expanded Voice Control Directives & OnceLock Extraction
     let (s1, c1) = extract_spoken_style_command("write this using business style: can we maybe move the meeting to three PM");
@@ -1387,18 +1387,21 @@ fn test_screenshot_image3_utterance_and_vad_trailing_decrescendo() {
 
     // 2. VAD Trailing Vocal Decrescendo Sensitivity
     let mut vad = VoiceActivityDetector::new(VadConfig::default());
-    let speech_frame = vec![12000i16; 480];
+    let tone = |level: i16| -> Vec<i16> { (0..480).map(|i| if i / 40 % 2 == 0 { level } else { -level }).collect() };
+    let speech_frame = tone(12000);
 
     // Establish active speech state
     for _ in 0..15 {
         vad.process_frame(&speech_frame);
     }
 
-    // Now test a soft trailing speech frame (lower volume decrescendo)
-    let soft_trailing_frame = vec![1800i16; 480];
-    let (is_speech, should_stop) = vad.process_frame(&soft_trailing_frame);
-    assert!(is_speech, "Active speech trailing decrescendo must still be detected as speech");
-    assert!(!should_stop, "Must not prematurely auto-stop during trailing decrescendo words");
+    // Two seconds of soft trailing words (lower volume decrescendo), then the voice comes back
+    for _ in 0..67 {
+        assert!(!vad.process_frame(&tone(1800)).1, "Must not prematurely auto-stop during trailing decrescendo words");
+    }
+    for _ in 0..5 {
+        assert!(!vad.process_frame(&speech_frame).1, "Must keep recording when the voice comes back");
+    }
 }
 
 #[test]

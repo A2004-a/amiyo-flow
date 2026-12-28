@@ -65,6 +65,7 @@ The Mac app already includes Base (English). The easiest way to add another mode
 
 - **Works across apps.** One hotkey starts dictation, and a small floating pill shows that it's listening.
 - **Knows your vocabulary.** Add names and technical terms so they're heard and spelled correctly.
+- **Understands corrections.** Change your mind while speaking ("Thursday, no wait, Friday") and only the final version is typed.
 - **Spoken commands.** Say "new line", "question mark" or "scratch that". [See more](#things-you-can-say).
 - **Snippets.** Insert text you use often by saying its name.
 - **Writing styles.** Professional, Casual, Developer, Academic, AI Prompt or Raw.
@@ -116,6 +117,8 @@ You can change the hotkey and the length of the pause in **Settings**.
 | Say | You get |
 |---|---|
 | "Send it on Monday, no wait, Tuesday" | Send it on Tuesday. |
+| "Can we meet at five? No, no. I mean at six." | Can we meet at six? |
+| "Fix the bug in main dot py" | Fix the bug in main.py. |
 | "Meet me at five, scratch that, meet me at six" | Meet me at six. |
 | "Is it ready question mark" | Is it ready? |
 | "Dear Sam comma new line thanks for your help" | Dear Sam,<br>Thanks for your help. |
@@ -137,7 +140,7 @@ Supported providers: NVIDIA, OpenAI (ChatGPT), Claude, Gemini, DeepSeek, Groq, O
 
 ## Accuracy and speed
 
-Version 1.1.4 with the built-in English model, on an Apple Silicon Mac:
+Version 1.1.5 with the built-in English model, on an Apple Silicon Mac:
 
 | Condition | Words wrong |
 |---|---|

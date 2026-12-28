@@ -53,7 +53,7 @@ fn hide_pill_later(app_handle: &AppHandle, delay_ms: u64) {
 fn report_start_failure(app_handle: &AppHandle, message: &str) {
     let _ = app_handle.emit("amiyo-dictation-failed", message);
     if let Some(pill) = app_handle.get_webview_window("pill") {
-        let _ = pill.show();
+        crate::show_pill(&pill);
     }
     hide_pill_later(app_handle, 6000);
 }
@@ -191,7 +191,7 @@ pub async fn start_recording(
         Some(crate::audio::vad::VadConfig {
             sample_rate: 16000,
             frame_size_ms: 30,
-            energy_threshold_ratio: 2.5,
+            energy_threshold_ratio: 4.0,
             zcr_speech_threshold: 0.08,
             silence_cutoff_ms,
         })
@@ -240,7 +240,7 @@ pub async fn start_recording(
                 }));
             }
         }
-        let _ = pill_window.show();
+        crate::show_pill(&pill_window);
     }
 
     let active_info = ForegroundWindowInfo {
@@ -338,9 +338,6 @@ async fn finalize_recording_internal(
 
     // If audio buffer was empty or shorter than 50ms of audio, finish cleanly without error
     if wav_bytes.is_empty() || _samples < 800 {
-        if let Some(pill_window) = app_handle.get_webview_window("pill") {
-            let _ = pill_window.hide();
-        }
         let res = DictationResult {
             success: true,
             raw_text: String::new(),
@@ -352,6 +349,7 @@ async fn finalize_recording_internal(
             ignored: false,
         };
         let _ = app_handle.emit("amiyo-dictation-completed", &res);
+        hide_pill_later(&app_handle, 2500); // long enough to read "No speech"
         return Ok(res);
     }
 
@@ -686,7 +684,12 @@ async fn finalize_recording_internal(
     let _ = app_handle.emit("amiyo-dictation-completed", &res);
 
     // Leave failures on screen long enough to read
-    hide_pill_later(&app_handle, if res.success { 1200 } else { 6000 });
+    let visible_ms = match (&res.error, res.cleaned_text.is_empty()) {
+        (Some(_), _) => 6000,
+        (None, true) => 2500, // "No speech"
+        (None, false) => 1200,
+    };
+    hide_pill_later(&app_handle, visible_ms);
 
     Ok(res)
 }
@@ -1043,7 +1046,7 @@ pub fn toggle_pill_window(app_handle: AppHandle) {
         if pill.is_visible().unwrap_or(false) {
             let _ = pill.hide();
         } else {
-            let _ = pill.show();
+            crate::show_pill(&pill);
         }
     }
 }
@@ -1311,7 +1314,7 @@ pub fn hide_pill_window(app_handle: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 pub fn show_pill_window(app_handle: AppHandle) {
     if let Some(pill) = app_handle.get_webview_window("pill") {
-        let _ = pill.show();
+        crate::show_pill(&pill);
     }
 }
 

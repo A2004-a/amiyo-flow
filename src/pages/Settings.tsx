@@ -47,6 +47,8 @@ export const Settings: React.FC = () => {
     { value: 'F9', label: 'F9 (Function Key)' },
   ];
 
+  const isEnglishOnly = (settings.local_stt_model || 'base.en').includes('.en');
+
   return (
     <div className="p-6 space-y-6 max-w-5xl mx-auto overflow-y-auto h-[calc(100vh-40px)] scroll-smooth custom-scrollbar">
       {/* Header */}
@@ -89,7 +91,8 @@ export const Settings: React.FC = () => {
               </button>
             </div>
             <select
-              value={settings.audio_device}
+              aria-label="Microphone"
+                value={settings.audio_device}
               onChange={(e) => selectDevice(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium"
             >
@@ -117,6 +120,7 @@ export const Settings: React.FC = () => {
             <div className="space-y-2">
               <label className="text-xs text-slate-400 block font-medium">Activation Hotkey</label>
               <select
+                aria-label="Activation hotkey"
                 value={settings.hotkey === 'CommandOrControl+Shift+Space' ? 'Control+Space' : (settings.hotkey || 'Control+Space')}
                 onChange={async (e) => {
                   setHotkeyError(null);
@@ -183,6 +187,7 @@ export const Settings: React.FC = () => {
             <div className="space-y-2">
               <label className="text-xs text-slate-400 block font-medium">Speech model</label>
               <select
+                aria-label="Speech model"
                 value={settings.local_stt_model || 'base.en'}
                 onChange={(e) => updateSetting('local_stt_model', e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium"
@@ -205,6 +210,7 @@ export const Settings: React.FC = () => {
             <div className="space-y-2">
               <label className="text-xs text-slate-400 block font-medium">Spoken Dictation Language</label>
               <select
+                aria-label="Spoken language"
                 value={settings.language || 'auto'}
                 onChange={(e) => updateSetting('language', e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white focus:outline-none focus:border-cyan-500 font-medium"
@@ -217,8 +223,10 @@ export const Settings: React.FC = () => {
                 <option value="fr">French (Français)</option>
                 <option value="de">German (Deutsch)</option>
               </select>
-              <p className="text-[10px] text-slate-500">
-                Target spoken language for acoustic decoding. Set to English or Auto for fastest response.
+              <p className={`text-[10px] ${isEnglishOnly ? 'text-amber-400' : 'text-slate-500'}`}>
+                {isEnglishOnly
+                  ? 'The selected speech model understands English only. For other languages, download a multilingual model on the Local AI Models page.'
+                  : 'The language you speak. Choosing it is more reliable than Auto-Detect.'}
               </p>
             </div>
           </div>
@@ -233,6 +241,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Auto-stop on silence"
                 checked={settings.vad_auto_stop !== 'false' && settings.silence_cutoff_ms !== '0'}
                 onChange={async (e) => {
                   const enabled = e.target.checked;
@@ -263,6 +272,7 @@ export const Settings: React.FC = () => {
                 </span>
               </div>
               <select
+                aria-label="Silence before auto-stop"
                 value={settings.silence_cutoff_ms || '2500'}
                 onChange={async (e) => {
                   const val = e.target.value;
@@ -297,6 +307,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Incomplete sentence stitching"
                 checked={settings.continuation_stitching !== 'false'}
                 onChange={(e) => updateSetting('continuation_stitching', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-emerald-500 bg-slate-950 border-slate-700"
@@ -322,6 +333,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Insert text at the cursor"
                 checked={settings.auto_insert === 'true'}
                 onChange={(e) => updateSetting('auto_insert', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-cyan-500 bg-slate-950 border-slate-700"
@@ -339,6 +351,7 @@ export const Settings: React.FC = () => {
               </div>
               {!isMac() && (
               <select
+                aria-label="Text insertion method"
                 value={settings.use_clipboard}
                 onChange={(e) => updateSetting('use_clipboard', e.target.value)}
                 className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white"
@@ -391,6 +404,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Remove filler words"
                 checked={settings.remove_filler_words !== 'false'}
                 onChange={(e) => updateSetting('remove_filler_words', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-amber-500 bg-slate-950 border-slate-700"
@@ -406,6 +420,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Remove repeated words"
                 checked={settings.remove_repeated_words !== 'false'}
                 onChange={(e) => updateSetting('remove_repeated_words', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-cyan-500 bg-slate-950 border-slate-700"
@@ -421,6 +436,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Apply spoken corrections"
                 checked={settings.remove_self_corrections !== 'false'}
                 onChange={(e) => updateSetting('remove_self_corrections', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-emerald-500 bg-slate-950 border-slate-700"
@@ -436,6 +452,7 @@ export const Settings: React.FC = () => {
               </div>
               <input
                 type="checkbox"
+                aria-label="Clean up sentences"
                 checked={settings.clean_sentences !== 'false'}
                 onChange={(e) => updateSetting('clean_sentences', e.target.checked ? 'true' : 'false')}
                 className="w-4 h-4 rounded text-violet-500 bg-slate-950 border-slate-700"

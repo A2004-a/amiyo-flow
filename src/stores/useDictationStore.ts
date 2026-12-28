@@ -186,7 +186,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
             unlistenAudio: null,
             audioLevel: 0,
           });
-          scheduleAutoReset(1800);
+          scheduleAutoReset(res.cleaned_text ? 1800 : 2500);
           try {
             useWorkspaceStore.getState().loadHistory();
             useWorkspaceStore.getState().loadAnalytics();
@@ -309,7 +309,7 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
           cleanedText: res.cleaned_text,
           durationMs: res.duration_ms,
         });
-        scheduleAutoReset(1800);
+        scheduleAutoReset(res.cleaned_text ? 1800 : 2500);
         try {
           useWorkspaceStore.getState().loadHistory();
           useWorkspaceStore.getState().loadAnalytics();

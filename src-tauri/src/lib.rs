@@ -46,6 +46,21 @@ pub struct AppState {
     pub pause_clock: Arc<Mutex<(Option<Instant>, Duration)>>,
 }
 
+/// Shows the pill without taking the keyboard away from the app the user is typing in.
+pub fn show_pill(pill: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let window = pill.clone();
+        let _ = pill.run_on_main_thread(move || {
+            if let Ok(window) = window.ns_window() {
+                input::mac_impl::show_without_focus(window);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = pill.show();
+}
+
 pub fn restore_and_focus_window(w: &tauri::WebviewWindow) {
     if w.is_minimized().unwrap_or(false) {
         let _ = w.unminimize();
@@ -330,6 +345,11 @@ pub fn run() {
                         x: pos_x,
                         y: pos_y,
                     }));
+                }
+
+                #[cfg(target_os = "macos")]
+                if let Ok(window) = pill_win.ns_window() {
+                    input::mac_impl::make_floating_panel(window);
                 }
 
                 #[cfg(target_os = "windows")]
