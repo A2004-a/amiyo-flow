@@ -93,6 +93,7 @@ impl Sound {
 }
 
 /// Share of words (0 to 1) that two listens have in common. Real words stay, invented ones change.
+#[cfg(any(target_os = "macos", test))] // the second listen runs only in the built-in Mac engine
 pub fn shared_words(a: &str, b: &str) -> f32 {
     const NUMBERS: &[&str] =
         &["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
@@ -109,6 +110,7 @@ pub fn shared_words(a: &str, b: &str) -> f32 {
 
 /// Whether the text resembles the hint given to Whisper ("... and then we moved on") or its usual
 /// inventions. People do say these, so it is only a reason to listen again.
+#[cfg(any(target_os = "macos", test))] // the second listen runs only in the built-in Mac engine
 pub fn sounds_familiar(text: &str) -> bool {
     let line = text.to_lowercase();
     ["moved on", "talking about it", "thinking about it", "for watching", "subscribe", "let's go", "next one"]
@@ -118,6 +120,7 @@ pub fn sounds_familiar(text: &str) -> bool {
 
 /// Whether the whole text is one phrase of three or more words said again and again, which is
 /// how Whisper fills a recording that holds no clear speech.
+#[cfg(any(target_os = "macos", test))] // the second listen runs only in the built-in Mac engine
 pub fn goes_in_circles(text: &str) -> bool {
     let words: Vec<String> = text
         .to_lowercase()
