@@ -11,7 +11,7 @@
 [![CI](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-22c55e)
 
-[Install](#install) · [How to use it](#how-to-use-it) · [AI improvement](#improve-your-text-with-ai-optional) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+[Download](#download) · [Install](#install) · [How to use it](#how-to-use-it) · [AI improvement](#improve-your-text-with-ai-optional) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
 <img src="docs/screenshots/dashboard.jpg" alt="The AMIYO FLOW dashboard" width="900">
 
@@ -26,6 +26,38 @@ Press a hotkey, speak, and AMIYO FLOW types clean text into the app you're using
 | "So, **um**, can you send me **the** the report by **Friday, no wait**, Thursday? **I**, I need it for the client meeting." | Can you send me the report by Thursday? I need it for the client meeting. |
 
 This runs on your computer, without an AI service. It removes slips like these and leaves ordinary sentences in your own words.
+
+## Download
+
+| | Mac | Windows |
+|---|---|---|
+| **Get it** | Coming soon. For now, [build it yourself](#build-from-source) | [**Latest Windows build**](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) |
+| **File** | `.dmg`, about 65 MB | `.exe` installer in a `.zip`, about 5 MB |
+| **Works on** | macOS 11 or newer, Apple Silicon (M1 or newer) | Windows 10 or 11, 64-bit |
+| **Speech recognition** | Included | [Install separately](#windows) |
+| **Listens again when speech is unclear** | Yes | No |
+| **Then** | [Set up on Mac](#macos) | [Set up on Windows](#windows) |
+
+For Windows, sign in to GitHub, open the newest run in the list and download **amiyo-flow-windows-installer** under **Artifacts**.
+
+<details>
+<summary><b>Speech models you can add</b></summary>
+
+The Mac app comes with Base (English). To add another model, open **Local AI Models** in the app.
+
+| Model | Size | Languages | Good for |
+|---|---|---|---|
+| Tiny | 31 MB | English | Older computers |
+| **Base** (included on Mac) | 57 MB | English | Everyday dictation |
+| Small | 181 MB | English | Accents and noise, but slower |
+| Medium | 514 MB | English | More accurate than Small, but clearly slower |
+| Base | 57 MB | 99 languages | Quick dictation, including Hindi and Bengali |
+| Small | 181 MB | 99 languages | More accurate than Base, but slower |
+| Medium | 514 MB | 99 languages | More accurate than Small, but clearly slower |
+| Large v3 Turbo | 547 MB | 99 languages | The strongest multilingual model, for fast computers |
+| Distil-Large v3 | 1.4 GB | English | A faster version of the Large model |
+
+</details>
 
 ## Features
 
@@ -47,31 +79,26 @@ This runs on your computer, without an AI service. It removes slips like these a
 
 ## Install
 
-| | macOS | Windows |
-|---|---|---|
-| Version | macOS 11 or newer, Apple Silicon | Windows 10 or 11, 64-bit |
-| Speech recognition | Built in | Needs whisper.cpp or faster-whisper |
-| Second listen when background noise makes speech unclear | Yes | No |
-| Installer | Build it yourself for now | From GitHub, or build it yourself |
-
 ### macOS
 
-There is no ready-made download yet, so [build the installer](#build-from-source) first. You need a Mac with Apple Silicon (M1 or newer).
+[Build the installer](#build-from-source) first. A ready-made download is coming soon.
 
 1. Open `AMIYO FLOW_1.1.4_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
 2. The app isn't notarized by Apple. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 3. Allow **Microphone** when asked.
 4. Turn on AMIYO FLOW under **System Settings > Privacy & Security > Accessibility**, so it can type into other apps. Without this, your text is copied to the clipboard instead.
 
-Speech recognition and an English model are included. For other languages, download a multilingual model on the **Local AI Models** page.
+Speech recognition and an English model are included. For other languages, [add a multilingual model](#download).
 
 > After installing a new version, macOS may ask for both permissions again. If typing stops working, remove AMIYO FLOW from the Accessibility list and add it again.
 
 ### Windows
 
-Download the installer from the latest successful [CI run](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml), under **Artifacts** (you need to be signed in to GitHub), or [build it yourself](#build-from-source).
+1. Download the installer from the [table above](#download) and unzip it, or [build it yourself](#build-from-source).
+2. Run the installer.
+3. Install a speech engine, because the Windows version doesn't include one.
 
-Speech recognition isn't built into the Windows version. Install one of these first:
+Either of these speech engines works:
 
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp), with `whisper-cli` on your PATH
 - Python with [faster-whisper](https://github.com/SYSTRAN/faster-whisper): `pip install faster-whisper`
