@@ -173,6 +173,8 @@ pub async fn start_recording(
     let custom_model_to_warm = settings.get("custom_stt_path").cloned();
     std::thread::spawn(move || {
         stt::warmup_engine(&stt_model_to_warm, custom_model_to_warm.as_deref());
+        // Prepares the cleanup rules too, which otherwise slow down the first dictation
+        let _ = ai::heuristic_cleanup("Okay, so this is a test.");
     });
     let vad_enabled = settings
         .get("vad_auto_stop")
@@ -205,6 +207,15 @@ pub async fn start_recording(
     state.meeting_mode.store(meeting, Ordering::SeqCst);
     *state.pause_clock.lock() = Default::default();
     *state.recording_start.lock() = Some(Instant::now());
+
+    let router_config = read_router_config(&state);
+    if !meeting && router_config.improve_text && router_config.mode == ai::router::AiOperatingMode::Local {
+        let provider = router_config.default_cloud_provider.clone();
+        let custom = Some(provider.as_str())
+            .filter(|p| *p == "custom")
+            .and_then(|_| router_config.custom_endpoint.clone().or_else(|| state.db.get_setting("cloud_endpoint_custom")));
+        tokio::spawn(async move { ai::providers::CloudAIClient::warm_up(&provider, custom.as_deref()).await });
+    }
 
     // The pill's "Stop & Insert" makes no sense for meetings, which have their own controls
     if let Some(pill_window) = app_handle.get_webview_window("pill").filter(|_| !meeting) {
@@ -505,6 +516,9 @@ async fn finalize_recording_internal(
         }
     }
 
+    if !ai::router::AiRouter::resolve_route(&router_config, &effective_style).is_local {
+        let _ = app_handle.emit("amiyo-improving-text", ());
+    }
     let mut cleaned_text = match ai::clean_transcript_routed_full(
         &router_config,
         &raw_text,
@@ -527,6 +541,7 @@ async fn finalize_recording_internal(
 
     if !effective_style.eq_ignore_ascii_case("raw")
         && router_config.mode == ai::router::AiOperatingMode::Local
+        && !router_config.improve_text
         && router_config.default_local_model == "heuristic-rule-engine"
         && local_llm_model != "heuristic-rule-engine"
     {
@@ -811,6 +826,7 @@ pub async fn transcribe_and_clean(
     let custom_llm_path = settings.get("custom_llm_path").cloned();
     if !style.eq_ignore_ascii_case("raw")
         && router_config.mode == ai::router::AiOperatingMode::Local
+        && !router_config.improve_text
         && router_config.default_local_model == "heuristic-rule-engine"
         && local_llm_model != "heuristic-rule-engine"
     {
@@ -1090,14 +1106,103 @@ pub fn list_cloud_providers() -> Vec<ai::providers::CloudProviderMeta> {
     ai::providers::list_supported_cloud_providers()
 }
 
-#[tauri::command]
-pub fn set_cloud_api_key(provider_id: String, api_key: String) -> Result<(), String> {
-    crate::security::CredentialManager::set_key(&provider_id, &api_key)
+fn read_router_config(state: &AppState) -> ai::router::AiRouterConfig {
+    state
+        .db
+        .get_setting("ai_router_config")
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
 }
 
+fn write_router_config(state: &AppState, config: &ai::router::AiRouterConfig) -> Result<(), String> {
+    let json = serde_json::to_string(config).map_err(|e| e.to_string())?;
+    state.db.set_setting("ai_router_config", &json).map_err(|e| e.to_string())
+}
+
+/// The model the user picked for a provider, or its default
+fn chosen_model(state: &AppState, provider_id: &str) -> String {
+    state
+        .db
+        .get_setting(&format!("cloud_model_{}", provider_id))
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| ai::providers::CloudAIClient::default_model(provider_id))
+}
+
+/// Saves the key, and starts improving dictated text with this provider.
+/// In Hybrid mode the user's own rules stay in charge.
 #[tauri::command]
-pub fn delete_cloud_api_key(provider_id: String) -> Result<(), String> {
-    crate::security::CredentialManager::delete_key(&provider_id)
+pub fn set_cloud_api_key(provider_id: String, api_key: String, state: State<'_, AppState>) -> Result<ai::router::AiRouterConfig, String> {
+    crate::security::CredentialManager::set_key(&provider_id, &api_key)?;
+    let mut config = read_router_config(&state);
+    if !api_key.trim().is_empty() && config.mode != ai::router::AiOperatingMode::Hybrid {
+        config.default_cloud_model = chosen_model(&state, &provider_id);
+        config.default_cloud_provider = provider_id;
+        config.improve_text = true;
+        write_router_config(&state, &config)?;
+    }
+    Ok(config)
+}
+
+/// Deletes the key. If it was in use, another saved key takes over, or AI improvement is turned off.
+#[tauri::command]
+pub fn delete_cloud_api_key(provider_id: String, state: State<'_, AppState>) -> Result<ai::router::AiRouterConfig, String> {
+    crate::security::CredentialManager::delete_key(&provider_id)?;
+    let mut config = read_router_config(&state);
+    if config.improve_text && config.default_cloud_provider == provider_id {
+        let other = ai::providers::list_supported_cloud_providers()
+            .into_iter()
+            .find(|p| p.requires_key && crate::security::CredentialManager::has_key(&p.id));
+        match other {
+            Some(p) => {
+                config.default_cloud_model = chosen_model(&state, &p.id);
+                config.default_cloud_provider = p.id;
+            }
+            None => config.improve_text = false,
+        }
+        write_router_config(&state, &config)?;
+    }
+    Ok(config)
+}
+
+/// Turns AI improvement on with one provider and model, or off. Speech stays on this computer either way.
+#[tauri::command]
+pub fn set_ai_improvement(
+    enabled: bool,
+    provider_id: Option<String>,
+    model: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ai::router::AiRouterConfig, String> {
+    let mut config = read_router_config(&state);
+    if let Some(id) = provider_id {
+        config.default_cloud_model = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| chosen_model(&state, &id));
+        config.default_cloud_provider = id;
+    }
+    config.improve_text = enabled;
+    config.mode = ai::router::AiOperatingMode::Local;
+    write_router_config(&state, &config)?;
+    Ok(config)
+}
+
+/// The models a saved key can use right now. If the chosen one is gone, a similar one is chosen instead.
+#[tauri::command]
+pub async fn refresh_cloud_models(
+    provider_id: String,
+    custom_endpoint: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(Vec<String>, String), String> {
+    let key = crate::security::CredentialManager::get_key(&provider_id)?.unwrap_or_else(|| "none".to_string());
+    let models = ai::providers::CloudAIClient::list_models(&provider_id, &key, custom_endpoint.as_deref()).await?;
+    let wanted = chosen_model(&state, &provider_id);
+    let model = ai::providers::choose_model(&wanted, &models);
+    if model != wanted {
+        state.db.set_setting(&format!("cloud_model_{}", provider_id), &model).map_err(|e| e.to_string())?;
+        let mut config = read_router_config(&state);
+        if config.default_cloud_provider == provider_id {
+            config.default_cloud_model = model.clone();
+            write_router_config(&state, &config)?;
+        }
+    }
+    Ok((models, model))
 }
 
 #[tauri::command]

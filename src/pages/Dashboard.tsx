@@ -40,6 +40,13 @@ export const Dashboard: React.FC = () => {
   const [hotkeyWarning, setHotkeyWarning] = useState<string | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
 
+  const [textLeaves, setTextLeaves] = useState(false);
+  useEffect(() => {
+    api.getAiRouterConfig()
+      .then((c) => setTextLeaves(c.mode !== 'Local' || !!c.improve_text))
+      .catch(() => {});
+  }, []);
+
   const recentHistory = history.slice(0, 4);
 
   useEffect(() => {
@@ -182,7 +189,7 @@ export const Dashboard: React.FC = () => {
                 Universal AI Dictation
               </span>
               <span className="flex items-center gap-1 text-[11px] text-emerald-400">
-                <ShieldCheck className="w-3.5 h-3.5" /> 100% On-Device • Zero Telemetry
+                <ShieldCheck className="w-3.5 h-3.5" /> {textLeaves ? 'Cloud AI is on • Zero Telemetry' : '100% On-Device • Zero Telemetry'}
               </span>
             </div>
             <h1 className="text-2xl font-bold text-white tracking-tight">
@@ -333,7 +340,7 @@ export const Dashboard: React.FC = () => {
           <div className="text-2xl font-bold text-white font-mono">
             {analytics.average_wpm.toFixed(0)} <span className="text-xs text-slate-400 font-normal">WPM</span>
           </div>
-          <p className="text-[10px] text-slate-400">3.6x faster than manual keyboard</p>
+          <p className="text-[10px] text-slate-400">{analytics.average_wpm > 0 ? `${(analytics.average_wpm / 40).toFixed(1)}x typing at 40 WPM` : 'Your average speaking speed'}</p>
         </div>
 
         <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 shadow-sm space-y-1">
@@ -448,7 +455,7 @@ export const Dashboard: React.FC = () => {
               </span>
             </div>
             <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-1">
-              <Check className="w-3 h-3" /> Fully Connected
+              <Check className="w-3 h-3" /> No setup needed
             </span>
           </div>
 

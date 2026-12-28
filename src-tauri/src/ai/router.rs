@@ -34,6 +34,9 @@ pub struct AiRouterConfig {
     pub custom_endpoint: Option<String>,
     pub task_rules: HashMap<String, TaskRoutingRule>,
     pub allow_cloud_fallback: bool,
+    /// Speech stays on this computer, and the text is improved by the default cloud provider.
+    #[serde(default)]
+    pub improve_text: bool,
 }
 
 impl Default for AiRouterConfig {
@@ -73,6 +76,7 @@ impl Default for AiRouterConfig {
             custom_endpoint: None,
             task_rules: rules,
             allow_cloud_fallback: false, // Strictly false by default
+            improve_text: false,         // Turned on by the user, by adding an API key
         }
     }
 }
@@ -92,6 +96,14 @@ impl AiRouter {
     /// Resolves the exact engine, provider, and model for a given task according to user rules.
     pub fn resolve_route(config: &AiRouterConfig, task_type: &str) -> RouteDecision {
         match config.mode {
+            AiOperatingMode::Local if config.improve_text => RouteDecision {
+                engine_type: "cloud".to_string(),
+                provider_id: config.default_cloud_provider.clone(),
+                model: config.default_cloud_model.clone(),
+                is_local: false,
+                reason: "Local speech, with text improved by the chosen AI provider".to_string(),
+            },
+
             AiOperatingMode::Local => RouteDecision {
                 engine_type: "local".to_string(),
                 provider_id: "ollama".to_string(),

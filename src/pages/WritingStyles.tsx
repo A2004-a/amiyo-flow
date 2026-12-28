@@ -322,37 +322,30 @@ function engineerStructuredPrompt(text: string): string {
 }
 
 function transformToBulletPoints(text: string): string {
-  const trimmed = text.trim();
-  if (!trimmed) return '';
-
-  const parts = trimmed
-    .split(/(?:\.\s+|\;\s+|\n+|,\s*(?:and\s+also|and|also|plus)\s+)/i)
-    .map((s) => s.trim().replace(/^[,.\s-]+|[,.\s-]+$/g, ''))
-    .filter(Boolean);
-
-  if (parts.length <= 1) {
-    const andParts = trimmed
-      .split(/\s+and\s+/i)
-      .map((s) => s.trim().replace(/^[,.\s-]+|[,.\s-]+$/g, ''))
-      .filter(Boolean);
-    if (andParts.length > 1) {
-      return andParts.map((item) => `- ${item.charAt(0).toUpperCase() + item.slice(1)}`).join('\n');
-    }
-    return `- ${trimmed}`;
+  let parts = text.split(/(?<=[?!])\s+|(?<!\b(?:[a-z]\.[a-z]|etc|vs|mr|mrs|ms|dr|prof))\.\s+|;\s+|\n+/i);
+  parts = parts.filter((p) => /[a-z0-9]/i.test(p));
+  if (parts.length === 1) {
+    // A single sentence that is a list of short items
+    const items = parts[0].split(/,\s+(?:and\s+|plus\s+)?(?:also\s+)?|\s+and\s+(?:also\s+)?/i).filter((i) => i.trim());
+    if (items.length >= 3 && !parts[0].includes('"') && items.every((i) => i.trim().split(/\s+/).length <= 5)) parts = items;
   }
-
-  return parts.map((item) => `- ${item.charAt(0).toUpperCase() + item.slice(1)}`).join('\n');
+  return parts
+    .map((p) => p.trim().replace(/^[-,]\s*/, '').replace(/[.,;]$/, ''))
+    .map((p) => `- ${p.charAt(0).toUpperCase()}${p.slice(1)}`)
+    .join('\n');
 }
 
 function transformToEmailFormat(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return '';
-
-  const words = trimmed.split(/\s+/);
-  const subjectWords = words.length > 6 ? words.slice(0, 6).join(' ') : trimmed;
-  const cleanSubject = subjectWords.replace(/[^a-zA-Z0-9 ]/g, '').trim();
-
-  return `Subject: ${cleanSubject}\n\nHi team,\n\n${trimmed}\n\nBest regards,\nAmiyo Garai`;
+  const subject = trimmed
+    .split(/\s+/)
+    .slice(0, 6)
+    .join(' ')
+    .replace(/(?:\s+(?:the|a|an|to|of|and|or|for|in|on|at|with|that|because|but|is|until|my|your|our))+$/i, '')
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+  const greeting = /^(?:hi|hello|hey|dear)\b/i.test(trimmed) ? '' : 'Hello,\n\n';
+  return `Subject: ${subject}\n\n${greeting}${trimmed}\n\nBest regards,`;
 }
 
 function simulateCleanup(

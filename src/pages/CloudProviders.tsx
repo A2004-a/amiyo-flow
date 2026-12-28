@@ -13,10 +13,10 @@ import {
   Eye,
   EyeOff,
   Cpu,
-  Check,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '../lib/tauri';
-import { CloudProviderMeta } from '../types';
+import { AiRouterConfig, CloudProviderMeta, NetworkAuditEvent } from '../types';
 
 export const CloudProviders: React.FC = () => {
   const [providers, setProviders] = useState<CloudProviderMeta[]>([]);
@@ -30,6 +30,13 @@ export const CloudProviders: React.FC = () => {
   const [showKeyMap, setShowKeyMap] = useState<Record<string, boolean>>({});
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [liveModels, setLiveModels] = useState<Record<string, string[]>>({});
+  const [router, setRouter] = useState<AiRouterConfig | null>(null);
+  const [lastRun, setLastRun] = useState<NetworkAuditEvent | null>(null);
+
+  const improving = !!router?.improve_text && router.mode === 'Local';
+  const activeProvider = providers.find((p) => p.id === router?.default_cloud_provider);
+  const usableProviders = providers.filter((p) => keyStatus[p.id] || p.id === 'custom');
 
   useEffect(() => {
     loadProviders();
@@ -37,11 +44,15 @@ export const CloudProviders: React.FC = () => {
 
   const loadProviders = async () => {
     try {
-      const [list, savedSettings] = await Promise.all([
+      const [list, savedSettings, routerConfig, events] = await Promise.all([
         api.listCloudProviders(),
         api.getSettings(),
+        api.getAiRouterConfig(),
+        api.getNetworkAuditEvents(50),
       ]);
       setProviders(list);
+      setRouter(routerConfig);
+      setLastRun(events.find((e) => !e.is_local && e.request_type.startsWith('Text Transformation')) || null);
 
       const statusMap: Record<string, boolean> = {};
       const modelMap: Record<string, string> = {};
@@ -67,10 +78,30 @@ export const CloudProviders: React.FC = () => {
     }
   };
 
+  // Old model names stop working, so ask the provider which ones this key can use
+  const refreshModels = async (providerId: string) => {
+    const [models, model] = await api.refreshCloudModels(providerId, customEndpoints[providerId]?.trim() || undefined);
+    setLiveModels((prev) => ({ ...prev, [providerId]: models }));
+    setSelectedModels((prev) => ({ ...prev, [providerId]: model }));
+    setRouter(await api.getAiRouterConfig());
+  };
+
+  const changeImprovement = async (enabled: boolean, providerId?: string) => {
+    setErrorBanner(null);
+    try {
+      setRouter(await api.setAiImprovement(enabled, providerId, providerId ? selectedModels[providerId] : undefined));
+    } catch (e) {
+      setErrorBanner(typeof e === 'string' ? e : 'Could not change AI improvement.');
+    }
+  };
+
   const handleSelectModel = (providerId: string, modelName: string) => {
     setSelectedModels((prev) => ({ ...prev, [providerId]: modelName }));
     localStorage.setItem(`amiyo_provider_model_${providerId}`, modelName);
     api.saveSettings({ [`cloud_model_${providerId}`]: modelName }).catch(() => {});
+    if (improving && router?.default_cloud_provider === providerId) {
+      api.setAiImprovement(true, providerId, modelName).then(setRouter).catch(() => {});
+    }
     showBanner(`Model set to "${modelName}" for ${providerId.toUpperCase()}`);
   };
 
@@ -86,10 +117,17 @@ export const CloudProviders: React.FC = () => {
 
     setErrorBanner(null);
     try {
-      await api.setCloudApiKey(providerId, key.trim());
+      const updated = await api.setCloudApiKey(providerId, key.trim());
+      setRouter(updated);
       setKeyStatus((prev) => ({ ...prev, [providerId]: true }));
       setInputKeys((prev) => ({ ...prev, [providerId]: '' }));
-      showBanner(`API Key securely saved to OS Keychain for ${providerId.toUpperCase()}`);
+      showBanner(
+        updated.improve_text && updated.mode === 'Local'
+          ? 'Key saved. Your dictated text is now improved with AI.'
+          : 'Key saved.'
+      );
+      // Try the key straight away, so a wrong one is noticed now and not during a dictation
+      handleTestConnection(providerId);
     } catch (e: any) {
       console.error('Failed to save key', e);
       setErrorBanner(e?.message || String(e) || 'Failed to save API key to OS Keychain.');
@@ -99,7 +137,7 @@ export const CloudProviders: React.FC = () => {
   const handleDeleteKey = async (providerId: string) => {
     setErrorBanner(null);
     try {
-      await api.deleteCloudApiKey(providerId);
+      setRouter(await api.deleteCloudApiKey(providerId));
       setKeyStatus((prev) => ({ ...prev, [providerId]: false }));
       setTestResults((prev) => {
         const next = { ...prev };
@@ -120,7 +158,10 @@ export const CloudProviders: React.FC = () => {
       if (endpoint) {
         await api.saveSettings({ [`cloud_endpoint_${providerId}`]: endpoint }).catch(() => {});
       }
-      const model = selectedModels[providerId];
+      // The list can replace a retired model, so load it before the test
+      await refreshModels(providerId).catch(() => {});
+      const settings = await api.getSettings();
+      const model = settings[`cloud_model_${providerId}`] || selectedModels[providerId];
       const result = await api.testCloudProvider(providerId, model, endpoint);
       setTestResults((prev) => ({
         ...prev,
@@ -154,7 +195,7 @@ export const CloudProviders: React.FC = () => {
             Cloud AI Providers & Models
           </h2>
           <p className="text-sm text-zinc-400 mt-1">
-            Connect frontier LLMs using your own API keys. Choose active models per provider and test connectivity with sub-second latency feedback.
+            Add an API key from NVIDIA, OpenAI (ChatGPT), Claude, Gemini or another provider to improve your dictated text with AI.
           </p>
         </div>
 
@@ -174,14 +215,78 @@ export const CloudProviders: React.FC = () => {
         </div>
       </div>
 
+      {/* AI improvement */}
+      <div
+        className={`p-4 rounded-xl border space-y-3 ${
+          improving ? 'bg-emerald-950/30 border-emerald-500/40' : 'bg-slate-900/80 border-slate-800'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <Sparkles className={`w-5 h-5 shrink-0 mt-0.5 ${improving ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <div className="text-xs space-y-1">
+              <p className="font-semibold text-slate-100">Improve my text with AI</p>
+              <p className="text-slate-400 leading-relaxed">
+                {improving
+                  ? `Your voice stays on this computer. The text and your dictionary words are sent to ${activeProvider?.name || 'the provider'}, which fixes grammar and misheard words. If it fails or is slow, your normal text is typed.`
+                  : router && router.mode !== 'Local'
+                    ? `${router.mode} mode is on in AI Router, and its rules decide what is sent. Turn this on to keep your voice on this computer and only improve the text.`
+                    : usableProviders.some((p) => p.id !== 'custom')
+                      ? 'Off. Everything stays on this computer.'
+                      : 'Off. Add an API key below to turn it on.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {improving && (
+              <select
+                aria-label="AI provider"
+                value={router?.default_cloud_provider}
+                onChange={(e) => changeImprovement(true, e.target.value)}
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+              >
+                {usableProviders.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={improving}
+              aria-label="Improve my text with AI"
+              disabled={!improving && !usableProviders.some((p) => p.id !== 'custom') && !customEndpoints.custom}
+              onClick={() => {
+                const current = usableProviders.find((p) => p.id === router?.default_cloud_provider);
+                changeImprovement(!improving, improving ? undefined : (current || usableProviders[0])?.id);
+              }}
+              className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                improving ? 'bg-emerald-500' : 'bg-slate-700'
+              }`}
+            >
+              <span className={`block w-5 h-5 rounded-full bg-white transition-transform ${improving ? 'translate-x-5' : ''}`} />
+            </button>
+          </div>
+        </div>
+        {improving && lastRun && (
+          <p className={`text-[11px] pl-8 ${lastRun.status === 'Success' ? 'text-emerald-300' : 'text-amber-300'}`}>
+            {lastRun.status === 'Success'
+              ? `Last dictation: improved by ${lastRun.destination} in ${(lastRun.latency_ms / 1000).toFixed(1)} seconds.`
+              : `Last dictation: normal text was used. ${lastRun.status}`}
+          </p>
+        )}
+      </div>
+
       {/* Security Banner */}
       <div className="p-4 rounded-xl bg-slate-900/80 border border-cyan-500/30 flex items-start gap-3.5 shadow-md">
         <ShieldCheck className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
         <div className="text-xs text-slate-300 space-y-1">
-          <p className="font-semibold text-cyan-200">Zero-Plaintext Key Storage Guarantee</p>
+          <p className="font-semibold text-cyan-200">Where your keys are stored</p>
           <p className="text-slate-400 leading-relaxed">
             AMIYO FLOW stores all credentials exclusively via the native OS keychain (Windows Credential Manager / macOS Keychain).
-            Keys are never logged, never stored in plain text SQLite databases, and never transmitted to our servers.
+            Keys are never logged, and are only sent to the provider they belong to.
           </p>
         </div>
       </div>
@@ -193,6 +298,7 @@ export const CloudProviders: React.FC = () => {
           const isTesting = testingId === p.id;
           const testRes = testResults[p.id];
           const activeModel = selectedModels[p.id] || p.default_model;
+          const models = liveModels[p.id]?.length ? liveModels[p.id] : p.supported_models;
 
           return (
             <div
@@ -235,18 +341,18 @@ export const CloudProviders: React.FC = () => {
                 {/* Active Model Selection Header & Dropdown */}
                 <div className="mb-3.5 p-3 rounded-xl bg-slate-950/80 border border-slate-800/90 space-y-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-400 font-medium flex items-center gap-1.5">
+                    <span className="text-slate-400 font-medium flex items-center gap-1.5 shrink-0">
                       <Cpu className="w-3.5 h-3.5 text-cyan-400" />
                       Active Model:
                     </span>
-                    <span className="font-mono text-cyan-300 font-semibold text-[11px] bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-500/30">
+                    <span className="font-mono text-cyan-300 font-semibold text-[11px] bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-500/30 min-w-0 break-all">
                       {activeModel}
                     </span>
                   </div>
 
                   {/* Dropdown Quick Select */}
                   <select
-                    value={p.supported_models.includes(activeModel) ? activeModel : 'custom'}
+                    value={models.includes(activeModel) ? activeModel : 'custom'}
                     onChange={(e) => {
                       if (e.target.value !== 'custom') {
                         handleSelectModel(p.id, e.target.value);
@@ -254,44 +360,15 @@ export const CloudProviders: React.FC = () => {
                     }}
                     className="w-full text-xs px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-200 focus:outline-none focus:border-cyan-500 font-mono cursor-pointer"
                   >
-                    {p.supported_models.map((m) => (
+                    {models.map((m) => (
                       <option key={m} value={m}>
                         {m} {m === p.default_model ? '(Recommended)' : ''}
                       </option>
                     ))}
-                    {!p.supported_models.includes(activeModel) && (
+                    {!models.includes(activeModel) && (
                       <option value="custom">Custom: {activeModel}</option>
                     )}
                   </select>
-                </div>
-
-                {/* Supported Model Options Pills */}
-                <div className="mb-4 space-y-1.5">
-                  <div className="text-[11px] text-slate-400 font-medium flex items-center justify-between">
-                    <span>Available Model Options ({p.supported_models.length}):</span>
-                    <span className="text-[10px] text-slate-500">Click tag to switch</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
-                    {p.supported_models.map((m) => {
-                      const isSelected = m === activeModel;
-                      return (
-                        <button
-                          type="button"
-                          key={m}
-                          onClick={() => handleSelectModel(p.id, m)}
-                          className={`text-[10px] font-mono px-2 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1 ${
-                            isSelected
-                              ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50 shadow-sm font-semibold'
-                              : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 hover:border-slate-700'
-                          }`}
-                          title={`Select ${m} as active model`}
-                        >
-                          {isSelected && <Check className="w-2.5 h-2.5 text-cyan-400" />}
-                          <span>{m}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
 
                 {/* Custom Model Input for User Extensions */}
@@ -348,7 +425,7 @@ export const CloudProviders: React.FC = () => {
                       <div className="flex items-center gap-2">
                         <Key className="w-3.5 h-3.5 text-emerald-400" />
                         <span className="font-mono text-xs text-slate-300 tracking-wider">
-                          ••••••••••••••••••••••••
+                          ••••••••••••
                         </span>
                       </div>
                       <button

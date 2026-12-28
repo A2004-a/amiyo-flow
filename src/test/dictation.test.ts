@@ -95,7 +95,8 @@ describe('AMIYO FLOW Frontend Store & Pipeline Tests', () => {
 
   it('retrieves cloud providers catalog and manages keys', async () => {
     const providers = await api.listCloudProviders();
-    expect(providers.length).toBe(10);
+    expect(providers.length).toBe(11);
+    expect(providers.some((p) => p.id === 'nvidia')).toBe(true);
     expect(providers.some((p) => p.id === 'openai')).toBe(true);
     expect(providers.some((p) => p.id === 'deepseek')).toBe(true);
 
@@ -590,5 +591,13 @@ describe('AMIYO FLOW Frontend Store & Pipeline Tests', () => {
     expect(useWorkspaceStore.getState().activePage).toBe('meeting-assistant');
     useWorkspaceStore.setState({ isMeetingRecording: false, activePage: 'dashboard' });
     useDictationStore.getState().reset();
+  });
+
+  it('improves text once a key is saved, and stops when the last key is removed', async () => {
+    await api.setAiImprovement(false);
+    const saved = await api.setCloudApiKey('nvidia', 'test');
+    expect(saved).toMatchObject({ improve_text: true, mode: 'Local', default_cloud_provider: 'nvidia' });
+    const removed = await api.deleteCloudApiKey('nvidia');
+    expect(removed.improve_text).toBe(false);
   });
 });

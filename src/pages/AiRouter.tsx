@@ -89,7 +89,7 @@ export const AiRouter: React.FC = () => {
   };
 
   const handleModeChange = async (mode: AiOperatingMode) => {
-    const updated = { ...config, mode };
+    const updated = { ...config, mode, improve_text: false };
     setConfig(updated);
     await api.saveAiRouterConfig(updated);
     triggerSaved();
@@ -186,13 +186,22 @@ export const AiRouter: React.FC = () => {
         )}
       </div>
 
+      {config.improve_text && config.mode === 'Local' && (
+        <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/40 text-xs text-slate-300 leading-relaxed">
+          <span className="font-semibold text-emerald-300">AI improvement is on.</span> Speech is recognised on this
+          computer, and the text is sent to{' '}
+          {cloudProviders.find((p) => p.id === config.default_cloud_provider)?.name || config.default_cloud_provider} (
+          {config.default_cloud_model}). Choosing a mode below turns it off.
+        </div>
+      )}
+
       {/* 3-Way Operating Mode Selector */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Local AI Mode */}
         <button
           onClick={() => handleModeChange('Local')}
           className={`p-5 rounded-xl border text-left transition-all relative overflow-hidden ${
-            config.mode?.toLowerCase() === 'local'
+            config.mode?.toLowerCase() === 'local' && !config.improve_text
               ? 'bg-emerald-950/40 border-emerald-500/60 shadow-lg ring-1 ring-emerald-500/40'
               : 'bg-slate-900/50 border-slate-800 hover:border-slate-700'
           }`}
@@ -201,7 +210,7 @@ export const AiRouter: React.FC = () => {
             <div className="p-2.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
               <Cpu className="w-5 h-5" />
             </div>
-            {config.mode?.toLowerCase() === 'local' && (
+            {config.mode?.toLowerCase() === 'local' && !config.improve_text && (
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 font-bold uppercase tracking-wider">
                 Active
               </span>
@@ -259,7 +268,7 @@ export const AiRouter: React.FC = () => {
           </div>
           <h3 className="font-semibold text-slate-100 text-sm mb-1">Cloud AI Mode</h3>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Direct high-capacity cloud models (OpenAI, DeepSeek, Claude, Gemini, Groq) using your encrypted API keys.
+            Text goes to your cloud provider. With an OpenAI or Groq key, your voice recording is sent for speech recognition too.
           </p>
         </button>
       </div>

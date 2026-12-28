@@ -725,6 +725,21 @@ pub fn apply_biquad_lowpass(samples: &mut [f32], sample_rate: u32, cutoff_hz: f3
     }
 }
 
+/// Removes low rumble such as fans, traffic and handling noise.
+pub fn apply_biquad_highpass(samples: &mut [f32], sample_rate: u32, cutoff_hz: f32) {
+    let w = 2.0 * std::f32::consts::PI * cutoff_hz / sample_rate.max(1) as f32;
+    let alpha = w.sin() * std::f32::consts::FRAC_1_SQRT_2;
+    let (cos, a0) = (w.cos(), 1.0 + alpha);
+    let (b0, b1) = ((1.0 + cos) / 2.0 / a0, -(1.0 + cos) / a0);
+    let (a1, a2) = (-2.0 * cos / a0, (1.0 - alpha) / a0);
+    let (mut x1, mut x2, mut y1, mut y2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for s in samples.iter_mut() {
+        let y = b0 * *s + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2;
+        (x2, x1, y2, y1) = (x1, *s, y1, y);
+        *s = y;
+    }
+}
+
 pub fn resample_linear(input: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
     if source_rate == target_rate || input.is_empty() {
         return input.to_vec();

@@ -181,29 +181,46 @@ pub fn insert_text(target_pid: isize, text: &str, restore_delay_ms: u64) -> Resu
         }
     }
 
-    autoreleasepool(|_| {
-        let pb = NSPasteboard::generalPasteboard();
-        let saved = snapshot_pasteboard(&pb);
-        if !write_text(&pb, text, true) {
-            return Err("Could not write to the clipboard.".to_string());
-        }
-        let our_change = pb.changeCount();
-        sleep(Duration::from_millis(30));
-        press_cmd_v()?;
+    // Runs on its own thread so the caller continues as soon as the text is pasted, instead of
+    // waiting for the clipboard to be restored.
+    let (pasted_tx, pasted_rx) = std::sync::mpsc::channel();
+    let text = text.to_string();
+    std::thread::spawn(move || {
+        // A second paste waits here until the first one has given the clipboard back.
+        static CLIPBOARD_IN_USE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+        let _in_use = CLIPBOARD_IN_USE.lock();
+        autoreleasepool(|_| paste_and_restore(&text, restore_delay_ms, &pasted_tx));
+    });
+    pasted_rx.recv().unwrap_or_else(|_| Err("The text could not be pasted.".to_string()))
+}
 
-        // Give slow (Electron/Chromium) apps time to read the pasteboard before restoring it.
-        sleep(Duration::from_millis(restore_delay_ms.clamp(400, 3000)));
-        // If something else was copied meanwhile, that newer content wins.
-        if pb.changeCount() == our_change {
-            pb.clearContents();
-            if !saved.is_empty() {
-                let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
-                    saved.into_iter().map(ProtocolObject::from_retained).collect();
-                pb.writeObjects(&NSArray::from_retained_slice(&objects));
-            }
+fn paste_and_restore(text: &str, restore_delay_ms: u64, pasted: &std::sync::mpsc::Sender<Result<(), String>>) {
+    let pb = NSPasteboard::generalPasteboard();
+    let saved = snapshot_pasteboard(&pb);
+    if !write_text(&pb, text, true) {
+        let _ = pasted.send(Err("Could not write to the clipboard.".to_string()));
+        return;
+    }
+    let our_change = pb.changeCount();
+    sleep(Duration::from_millis(30));
+    let result = press_cmd_v();
+    let failed = result.is_err();
+    let _ = pasted.send(result);
+    if failed {
+        return; // the text stays on the clipboard for the user to paste
+    }
+
+    // Give slow (Electron/Chromium) apps time to read the pasteboard before restoring it.
+    sleep(Duration::from_millis(restore_delay_ms.clamp(400, 3000)));
+    // If something else was copied meanwhile, that newer content wins.
+    if pb.changeCount() == our_change {
+        pb.clearContents();
+        if !saved.is_empty() {
+            let objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+                saved.into_iter().map(ProtocolObject::from_retained).collect();
+            pb.writeObjects(&NSArray::from_retained_slice(&objects));
         }
-        Ok(())
-    })
+    }
 }
 
 #[cfg(test)]

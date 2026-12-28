@@ -462,20 +462,30 @@ export const api = {
     return [
       {
         id: 'openai',
-        name: 'OpenAI',
-        description: 'Frontier multimodal, fast reasoning & official Whisper',
-        default_model: 'gpt-4o-mini',
-        supported_models: ['gpt-4o', 'gpt-4o-mini', 'o1', 'o1-mini', 'o3-mini', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo', 'whisper-1'],
+        name: 'OpenAI (ChatGPT)',
+        description: 'The models behind ChatGPT. Needs an API key from platform.openai.com',
+        default_model: 'gpt-6-luna',
+        supported_models: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-4.1-nano', 'gpt-4.1'],
         docs_url: 'https://platform.openai.com/docs/models',
+        requires_custom_endpoint: false,
+        requires_key: true,
+      },
+      {
+        id: 'nvidia',
+        name: 'NVIDIA',
+        description: 'Open models hosted by NVIDIA, such as Gemma, Qwen and Nemotron',
+        default_model: 'google/gemma-3-12b-it',
+        supported_models: ['google/gemma-3-12b-it', 'google/gemma-3-4b-it', 'qwen/qwen4-35b-a3b', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-ultra-550b-a55b'],
+        docs_url: 'https://build.nvidia.com/models',
         requires_custom_endpoint: false,
         requires_key: true,
       },
       {
         id: 'deepseek',
         name: 'DeepSeek',
-        description: 'DeepSeek-V3 671B MoE and DeepSeek-R1 frontier reasoning',
-        default_model: 'deepseek-chat',
-        supported_models: ['deepseek-chat', 'deepseek-reasoner'],
+        description: 'Low-cost models from DeepSeek',
+        default_model: 'deepseek-v4.1-flash',
+        supported_models: ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
         docs_url: 'https://platform.deepseek.com/docs',
         requires_custom_endpoint: false,
         requires_key: true,
@@ -493,9 +503,9 @@ export const api = {
       {
         id: 'gemini',
         name: 'Google Gemini',
-        description: 'Next-generation fast multimodal with up to 2M context',
-        default_model: 'gemini-2.0-flash',
-        supported_models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-flash-8b', 'gemini-1.5-pro', 'gemini-1.0-pro'],
+        description: 'Fast models from Google',
+        default_model: 'gemini-3.5-flash-lite',
+        supported_models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-2.5-flash-lite'],
         docs_url: 'https://ai.google.dev/gemini-api/docs/models/gemini',
         requires_custom_endpoint: false,
         requires_key: true,
@@ -514,8 +524,8 @@ export const api = {
         id: 'openrouter',
         name: 'OpenRouter',
         description: 'Unified routing across 200+ frontier & open-source models',
-        default_model: 'meta-llama/llama-3.3-70b-instruct',
-        supported_models: ['meta-llama/llama-3.3-70b-instruct', 'anthropic/claude-3.5-sonnet', 'anthropic/claude-3.5-haiku', 'deepseek/deepseek-r1', 'deepseek/deepseek-chat', 'openai/gpt-4o', 'openai/gpt-4o-mini', 'google/gemini-2.0-flash-001', 'mistralai/mistral-large-2411', 'qwen/qwen-2.5-72b-instruct'],
+        default_model: 'openai/gpt-6-luna',
+        supported_models: ['openai/gpt-6-luna', 'google/gemini-3.5-flash-lite', 'deepseek/deepseek-v4.1-flash', 'nvidia/nemotron-3.5-lightning', 'meta-llama/llama-3.3-70b-instruct', 'mistralai/mistral-small-2603'],
         docs_url: 'https://openrouter.ai/models',
         requires_custom_endpoint: false,
         requires_key: true,
@@ -563,14 +573,48 @@ export const api = {
     ];
   },
 
-  setCloudApiKey: async (providerId: string, apiKey: string): Promise<void> => {
+  setCloudApiKey: async (providerId: string, apiKey: string): Promise<AiRouterConfig> => {
     if (isTauri()) return invoke('set_cloud_api_key', { providerId, apiKey });
     mockCloudKeys[providerId] = apiKey;
+    if (mockRouterConfig.mode !== 'Hybrid') {
+      const provider = (await api.listCloudProviders()).find((p) => p.id === providerId);
+      mockRouterConfig = {
+        ...mockRouterConfig,
+        improve_text: true,
+        default_cloud_provider: providerId,
+        default_cloud_model: provider?.default_model || '',
+      };
+    }
+    return { ...mockRouterConfig };
   },
 
-  deleteCloudApiKey: async (providerId: string): Promise<void> => {
+  deleteCloudApiKey: async (providerId: string): Promise<AiRouterConfig> => {
     if (isTauri()) return invoke('delete_cloud_api_key', { providerId });
     delete mockCloudKeys[providerId];
+    if (mockRouterConfig.default_cloud_provider === providerId) {
+      const next = Object.keys(mockCloudKeys)[0];
+      mockRouterConfig = { ...mockRouterConfig, improve_text: !!next, default_cloud_provider: next || providerId };
+    }
+    return { ...mockRouterConfig };
+  },
+
+  setAiImprovement: async (enabled: boolean, providerId?: string, model?: string): Promise<AiRouterConfig> => {
+    if (isTauri()) return invoke('set_ai_improvement', { enabled, providerId, model });
+    mockRouterConfig = {
+      ...mockRouterConfig,
+      mode: 'Local',
+      improve_text: enabled,
+      default_cloud_provider: providerId || mockRouterConfig.default_cloud_provider,
+      default_cloud_model: model || mockRouterConfig.default_cloud_model,
+    };
+    return { ...mockRouterConfig };
+  },
+
+  /** The models this key can use now, and the one in use */
+  refreshCloudModels: async (providerId: string, customEndpoint?: string): Promise<[string[], string]> => {
+    if (isTauri()) return invoke('refresh_cloud_models', { providerId, customEndpoint });
+    const provider = (await api.listCloudProviders()).find((p) => p.id === providerId);
+    return [provider?.supported_models || [], provider?.default_model || ''];
   },
 
   hasCloudApiKey: async (providerId: string): Promise<boolean> => {

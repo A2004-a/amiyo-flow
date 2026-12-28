@@ -4,7 +4,7 @@
 use parking_lot::Mutex;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState};
 
 struct LoadedModel {
     path: PathBuf,
@@ -97,19 +97,77 @@ pub fn transcribe(
         .create_state()
         .map_err(|e| format!("Could not start speech engine: {}", e))?;
 
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 6);
-    params.set_n_threads(threads as i32);
     let language = match language.map(str::trim) {
         // English-only models cannot detect or decode other languages.
         _ if !context.is_multilingual() => "en",
         None | Some("") | Some("auto") => "auto",
         Some(code) => code,
     };
+    let prompt = prompt.map(str::trim).unwrap_or_default();
+    let end_of_text = context.token_eot();
+
+    let mut best = listen(&mut state, &samples, language, prompt, false, end_of_text)?;
+    // When the engine is unsure, listen again in a different way and keep the most confident result.
+    // On 600 new test recordings this removed one wrong word in six. It happens for about one
+    // sentence in eleven. Silence stays silent, and long recordings are not repeated.
+    if !best.text.is_empty() && best.confidence < UNSURE && samples.len() <= MAX_REPEAT_SAMPLES {
+        // Without the user's words: in noise, names in the hint can replace what was really said
+        let neutral = if language == "en" { NEUTRAL_PROMPT } else { "" };
+        let mut delayed = vec![0.0; 4_800];
+        delayed.extend_from_slice(&samples);
+        best = best.or_better(listen(&mut state, &delayed, language, neutral, true, end_of_text));
+
+        if best.confidence < UNSURE {
+            let mut no_rumble = vec![0.0; 1_600];
+            no_rumble.extend_from_slice(&samples);
+            crate::audio::apply_biquad_highpass(&mut no_rumble, 16_000, 150.0);
+            best = best.or_better(listen(&mut state, &no_rumble, language, prompt, true, end_of_text));
+        }
+    }
+    Ok(best.text)
+}
+
+/// Average log-probability per word piece below which a result is worth checking again.
+const UNSURE: f32 = -0.2;
+const MAX_REPEAT_SAMPLES: usize = 16_000 * 30;
+const NEUTRAL_PROMPT: &str = "Okay, so I was talking about it, and then we moved on.";
+
+struct Heard {
+    text: String,
+    confidence: f32,
+}
+
+impl Heard {
+    /// A second try that failed or heard nothing never replaces a usable result.
+    fn or_better(self, other: Result<Heard, String>) -> Heard {
+        match other {
+            Ok(o) if !o.text.is_empty() && o.confidence > self.confidence => o,
+            _ => self,
+        }
+    }
+}
+
+fn listen(
+    state: &mut WhisperState,
+    samples: &[f32],
+    language: &str,
+    prompt: &str,
+    thorough: bool,
+    end_of_text: i32,
+) -> Result<Heard, String> {
+    // Measured in `examples/accuracy.rs`: beam search for every sentence is slower with no reliable
+    // gain, and shortening `audio_ctx` is faster but some lengths made one word in four wrong.
+    let mut params = FullParams::new(if thorough {
+        SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 }
+    } else {
+        SamplingStrategy::Greedy { best_of: 1 }
+    });
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 6);
+    params.set_n_threads(threads as i32);
     params.set_language(Some(language));
-    if let Some(p) = prompt.map(str::trim).filter(|p| !p.is_empty()) {
+    if !prompt.is_empty() {
         // A NUL byte would panic inside whisper-rs.
-        params.set_initial_prompt(&p.replace('\0', " "));
+        params.set_initial_prompt(&prompt.replace('\0', " "));
     }
     params.set_no_context(true);
     params.set_suppress_blank(true);
@@ -120,10 +178,10 @@ pub fn transcribe(
     params.set_print_timestamps(false);
 
     state
-        .full(params, &samples)
+        .full(params, samples)
         .map_err(|e| format!("Transcription failed: {}", e))?;
 
-    let mut text = String::new();
+    let (mut text, mut total, mut pieces) = (String::new(), 0.0f32, 0u32);
     for segment in state.as_iter() {
         if segment.no_speech_probability() > 0.8 {
             continue;
@@ -131,6 +189,30 @@ pub fn transcribe(
         if let Ok(part) = segment.to_str_lossy() {
             text.push_str(&part);
         }
+        for token in (0..segment.n_tokens()).filter_map(|i| segment.get_token(i)) {
+            if token.token_id() < end_of_text {
+                total += token.token_probability().max(1e-6).ln();
+                pieces += 1;
+            }
+        }
     }
-    Ok(super::strip_non_speech_markers(&text))
+    Ok(Heard {
+        text: super::strip_non_speech_markers(&text),
+        confidence: if pieces == 0 { f32::MIN } else { total / pieces as f32 },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Heard;
+
+    #[test]
+    fn a_second_try_only_wins_with_real_and_more_certain_text() {
+        let heard = |text: &str, confidence| Heard { text: text.into(), confidence };
+        let pick = |other| heard("first", -0.5).or_better(other).text;
+        assert_eq!(pick(Ok(heard("second", -0.1))), "second");
+        assert_eq!(pick(Ok(heard("second", -0.9))), "first");
+        assert_eq!(pick(Ok(heard("", 0.0))), "first");
+        assert_eq!(pick(Err("failed".into())), "first");
+    }
 }

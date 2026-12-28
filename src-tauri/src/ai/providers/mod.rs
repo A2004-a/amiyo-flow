@@ -23,19 +23,15 @@ pub fn list_supported_cloud_providers() -> Vec<CloudProviderMeta> {
     vec![
         CloudProviderMeta {
             id: "openai".to_string(),
-            name: "OpenAI".to_string(),
-            description: "Frontier multimodal, fast reasoning & official Whisper".to_string(),
-            default_model: "gpt-4o-mini".to_string(),
+            name: "OpenAI (ChatGPT)".to_string(),
+            description: "The models behind ChatGPT. Needs an API key from platform.openai.com".to_string(),
+            default_model: "gpt-6-luna".to_string(),
             supported_models: vec![
-                "gpt-4o".to_string(),
-                "gpt-4o-mini".to_string(),
-                "o1".to_string(),
-                "o1-mini".to_string(),
-                "o3-mini".to_string(),
-                "gpt-4-turbo".to_string(),
-                "gpt-4".to_string(),
-                "gpt-3.5-turbo".to_string(),
-                "whisper-1".to_string(),
+                "gpt-6-luna".to_string(),
+                "gpt-6.1-terra".to_string(),
+                "gpt-6.1-sol".to_string(),
+                "gpt-4.1-nano".to_string(),
+                "gpt-4.1".to_string(),
             ],
             docs_url: "https://platform.openai.com/docs/models".to_string(),
             endpoint: "https://api.openai.com/v1/chat/completions".to_string(),
@@ -43,13 +39,30 @@ pub fn list_supported_cloud_providers() -> Vec<CloudProviderMeta> {
             requires_key: true,
         },
         CloudProviderMeta {
+            id: "nvidia".to_string(),
+            name: "NVIDIA".to_string(),
+            description: "Open models hosted by NVIDIA, such as Gemma, Qwen and Nemotron".to_string(),
+            default_model: "google/gemma-3-12b-it".to_string(),
+            supported_models: vec![
+                "google/gemma-3-12b-it".to_string(),
+                "google/gemma-3-4b-it".to_string(),
+                "qwen/qwen4-35b-a3b".to_string(),
+                "nvidia/nemotron-3.5-lightning-30b-a3b".to_string(),
+                "nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+            ],
+            docs_url: "https://build.nvidia.com/models".to_string(),
+            endpoint: "https://integrate.api.nvidia.com/v1/chat/completions".to_string(),
+            requires_custom_endpoint: false,
+            requires_key: true,
+        },
+        CloudProviderMeta {
             id: "deepseek".to_string(),
             name: "DeepSeek".to_string(),
-            description: "DeepSeek-V3 671B MoE and DeepSeek-R1 frontier reasoning".to_string(),
-            default_model: "deepseek-chat".to_string(),
+            description: "Low-cost models from DeepSeek".to_string(),
+            default_model: "deepseek-v4.1-flash".to_string(),
             supported_models: vec![
-                "deepseek-chat".to_string(),
-                "deepseek-reasoner".to_string(),
+                "deepseek-v4.1-flash".to_string(),
+                "deepseek-v4-pro".to_string(),
             ],
             docs_url: "https://platform.deepseek.com/docs".to_string(),
             endpoint: "https://api.deepseek.com/chat/completions".to_string(),
@@ -74,15 +87,12 @@ pub fn list_supported_cloud_providers() -> Vec<CloudProviderMeta> {
         CloudProviderMeta {
             id: "gemini".to_string(),
             name: "Google Gemini".to_string(),
-            description: "Next-generation fast multimodal with up to 2M context".to_string(),
-            default_model: "gemini-2.0-flash".to_string(),
+            description: "Fast models from Google".to_string(),
+            default_model: "gemini-3.5-flash-lite".to_string(),
             supported_models: vec![
-                "gemini-2.0-flash".to_string(),
-                "gemini-2.0-flash-lite".to_string(),
-                "gemini-1.5-flash".to_string(),
-                "gemini-1.5-flash-8b".to_string(),
-                "gemini-1.5-pro".to_string(),
-                "gemini-1.0-pro".to_string(),
+                "gemini-3.5-flash-lite".to_string(),
+                "gemini-3.8-flash".to_string(),
+                "gemini-2.5-flash-lite".to_string(),
             ],
             docs_url: "https://ai.google.dev/gemini-api/docs/models/gemini".to_string(),
             endpoint: "https://generativelanguage.googleapis.com/v1beta/models".to_string(),
@@ -114,18 +124,14 @@ pub fn list_supported_cloud_providers() -> Vec<CloudProviderMeta> {
             id: "openrouter".to_string(),
             name: "OpenRouter".to_string(),
             description: "Unified routing across 200+ frontier & open-source models".to_string(),
-            default_model: "meta-llama/llama-3.3-70b-instruct".to_string(),
+            default_model: "openai/gpt-6-luna".to_string(),
             supported_models: vec![
+                "openai/gpt-6-luna".to_string(),
+                "google/gemini-3.5-flash-lite".to_string(),
+                "deepseek/deepseek-v4.1-flash".to_string(),
+                "nvidia/nemotron-3.5-lightning".to_string(),
                 "meta-llama/llama-3.3-70b-instruct".to_string(),
-                "anthropic/claude-3.5-sonnet".to_string(),
-                "anthropic/claude-3.5-haiku".to_string(),
-                "deepseek/deepseek-r1".to_string(),
-                "deepseek/deepseek-chat".to_string(),
-                "openai/gpt-4o".to_string(),
-                "openai/gpt-4o-mini".to_string(),
-                "google/gemini-2.0-flash-001".to_string(),
-                "mistralai/mistral-large-2411".to_string(),
-                "qwen/qwen-2.5-72b-instruct".to_string(),
+                "mistralai/mistral-small-2603".to_string(),
             ],
             docs_url: "https://openrouter.ai/models".to_string(),
             endpoint: "https://openrouter.ai/api/v1/chat/completions".to_string(),
@@ -224,6 +230,8 @@ struct ChatCompletionResponse {
 #[derive(Deserialize)]
 struct ChatChoice {
     message: ChatResponseMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +257,8 @@ struct AnthropicMsg {
 #[derive(Deserialize)]
 struct AnthropicResp {
     content: Vec<AnthropicBlock>,
+    #[serde(default)]
+    stop_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +296,8 @@ struct GeminiResp {
 
 #[derive(Deserialize)]
 struct GeminiCandidate {
+    #[serde(default, rename = "finishReason")]
+    finish_reason: Option<String>,
     content: Option<GeminiContentOut>,
 }
 
@@ -305,7 +317,78 @@ pub fn strip_reasoning_tags(text: &str) -> String {
     let cleaned = re_think.replace_all(text, "").to_string();
     let re_thinking = regex::Regex::new(r"(?s)<thinking>.*?</thinking>").unwrap();
     let cleaned = re_thinking.replace_all(&cleaned, "").to_string();
+    // Some servers leave out the opening tag
+    let cleaned = cleaned.rsplit("</think>").next().unwrap_or_default();
     cleaned.trim().to_string()
+}
+
+const CUT_OFF: &str = "The reply was cut off";
+
+/// Room for the whole text again, and for models that think before they answer
+fn reply_limit(prompt: &str) -> u32 {
+    (2048 + prompt.len() as u32).min(8192)
+}
+
+/// The part of a provider's error worth showing, without the raw JSON
+fn error_message(body: &str) -> String {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let message = parsed.as_ref().and_then(|v| {
+        let v = v.get(0).unwrap_or(v);
+        v.pointer("/error/message").or(v.get("message")).or(v.get("detail")).or(v.get("error")).and_then(|m| m.as_str())
+    });
+    message.unwrap_or(body).trim().chars().take(200).collect()
+}
+
+/// OpenAI's o-series and GPT-5 or newer
+fn is_openai_reasoning(model: &str) -> bool {
+    let name = model.strip_prefix("openai/").unwrap_or(model);
+    let mut rest = name.chars();
+    match rest.next() {
+        Some('o') => rest.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => name
+            .strip_prefix("gpt-")
+            .and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|v| v >= 5),
+    }
+}
+
+/// Model names from a provider's list, without the ones that cannot write text
+fn text_models(json: &serde_json::Value) -> Vec<String> {
+    const OTHER: &[&str] = &[
+        "embed", "whisper", "tts", "audio", "image", "dall-e", "moderation", "guard", "rerank", "realtime", "transcribe",
+        "sora", "video", "ocr", "safety", "topic-control", "retriever", "reward", "parse", "veo", "imagen", "lyria",
+    ];
+    let list = ["data", "models"].iter().find_map(|k| json.get(k)).unwrap_or(json);
+    let mut names: Vec<String> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m.get("supportedGenerationMethods")
+                .and_then(|v| v.as_array())
+                .is_none_or(|v| v.iter().any(|x| x == "generateContent"))
+        })
+        .filter_map(|m| m.get("id").or(m.get("name")).and_then(|v| v.as_str()))
+        .map(|n| n.trim_start_matches("models/").to_string())
+        .filter(|n| !OTHER.iter().any(|o| n.to_lowercase().contains(o)))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Keeps the wanted model if the provider still offers it, or picks the closest small, fast one.
+pub fn choose_model(wanted: &str, offered: &[String]) -> String {
+    if offered.is_empty() || offered.iter().any(|m| m == wanted) {
+        return wanted.to_string();
+    }
+    for hint in ["luna", "flash-lite", "haiku", "small", "instant", "nano", "mini", "flash", "lightning", "8b", "12b", "instruct", "chat"] {
+        if let Some(found) = offered.iter().rev().find(|m| m.to_lowercase().split(['-', '/', '.', '_', ':']).collect::<Vec<_>>().join("-").contains(hint)) {
+            return found.clone();
+        }
+    }
+    offered[0].clone()
 }
 
 pub struct CloudAIClient;
@@ -316,6 +399,27 @@ impl CloudAIClient {
             .timeout(Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| format!("Failed to build HTTPS client: {}", e))
+    }
+
+    /// One client for all text requests, so an open connection is used again
+    fn shared_client() -> Result<Client, String> {
+        static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+        if let Some(client) = CLIENT.get() {
+            return Ok(client.clone());
+        }
+        let client = Self::build_client(60)?;
+        Ok(CLIENT.get_or_init(|| client).clone())
+    }
+
+    /// Opens the connection while the user is still speaking. Sends no key and no text.
+    pub async fn warm_up(provider_id: &str, custom_endpoint: Option<&str>) {
+        let endpoint = custom_endpoint.map(str::to_string).unwrap_or_else(|| Self::default_endpoint(provider_id));
+        if let (Ok(client), Ok(mut url)) = (Self::shared_client(), reqwest::Url::parse(&endpoint)) {
+            url.set_path("/");
+            if let Ok(resp) = client.head(url).timeout(Duration::from_secs(5)).send().await {
+                let _ = resp.bytes().await;
+            }
+        }
     }
 
     /// Dispatches prompt to the specified authorized cloud AI provider
@@ -333,7 +437,7 @@ impl CloudAIClient {
             return Err(format!("No API key configured for {}", provider_id));
         }
 
-        let client = Self::build_client(25)?;
+        let client = Self::shared_client()?;
 
         match provider_id.to_lowercase().as_str() {
             "anthropic" => {
@@ -345,7 +449,7 @@ impl CloudAIClient {
                     } else {
                         model.to_string()
                     },
-                    max_tokens: 1024,
+                    max_tokens: reply_limit(prompt),
                     system: system_prompt.map(|s| s.to_string()),
                     messages: vec![AnthropicMsg {
                         role: "user".to_string(),
@@ -365,19 +469,22 @@ impl CloudAIClient {
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let err = resp.text().await.unwrap_or_default();
-                    return Err(format!("Anthropic API error ({}): {}", status, err));
+                    return Err(format!("Anthropic API error ({}): {}", status, error_message(&err)));
                 }
 
                 let parsed: AnthropicResp = resp.json().await.map_err(|e| format!("Anthropic parse error: {}", e))?;
+                if parsed.stop_reason.as_deref() == Some("max_tokens") {
+                    return Err(CUT_OFF.to_string());
+                }
                 let text = parsed.content.into_iter().filter_map(|b| b.text).collect::<Vec<_>>().join("");
                 Ok(strip_reasoning_tags(&text))
             }
 
             "gemini" => {
-                let m = if model.is_empty() { "gemini-2.0-flash" } else { model };
+                let m = if model.is_empty() { "gemini-3.5-flash-lite" } else { model };
                 let url = format!(
-                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-                    m, clean_key
+                    "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
+                    m
                 );
 
                 let full_prompt = if let Some(sys) = system_prompt {
@@ -395,6 +502,7 @@ impl CloudAIClient {
 
                 let resp = client
                     .post(&url)
+                    .header("x-goog-api-key", clean_key)
                     .json(&req)
                     .send()
                     .await
@@ -403,17 +511,18 @@ impl CloudAIClient {
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let err = resp.text().await.unwrap_or_default();
-                    return Err(format!("Gemini API error ({}): {}", status, err));
+                    return Err(format!("Gemini API error ({}): {}", status, error_message(&err)));
                 }
 
                 let parsed: GeminiResp = resp.json().await.map_err(|e| format!("Gemini parse error: {}", e))?;
-                let text = parsed
-                    .candidates
-                    .and_then(|c| c.into_iter().next())
+                let candidate = parsed.candidates.and_then(|c| c.into_iter().next());
+                if candidate.as_ref().and_then(|c| c.finish_reason.as_deref()) == Some("MAX_TOKENS") {
+                    return Err(CUT_OFF.to_string());
+                }
+                let text = candidate
                     .and_then(|c| c.content)
                     .and_then(|c| c.parts)
-                    .and_then(|p| p.into_iter().next())
-                    .and_then(|p| p.text)
+                    .map(|parts| parts.into_iter().filter_map(|p| p.text).collect::<String>())
                     .unwrap_or_default();
 
                 Ok(strip_reasoning_tags(&text))
@@ -445,55 +554,45 @@ impl CloudAIClient {
                     model.to_string()
                 };
 
-                let is_o_series = resolved_model.starts_with("o1") || resolved_model.starts_with("o3");
-                let req_json = if is_o_series {
-                    let mut mapped = Vec::new();
-                    for m in messages {
-                        mapped.push(ChatCompletionMessage {
-                            role: if m.role == "system" { "user".to_string() } else { m.role },
-                            content: m.content,
-                        });
-                    }
-                    serde_json::json!({
-                        "model": resolved_model,
-                        "messages": mapped,
-                        "max_completion_tokens": 1024
-                    })
+                let limit = reply_limit(prompt);
+                let mut body = serde_json::json!({ "model": resolved_model, "messages": messages });
+                if is_openai_reasoning(&resolved_model) {
+                    // These models refuse a temperature, and editing text needs little thinking
+                    body["max_completion_tokens"] = limit.into();
+                    body["reasoning_effort"] = "low".into();
                 } else {
-                    serde_json::json!({
-                        "model": resolved_model,
-                        "messages": messages,
-                        "temperature": temperature,
-                        "max_tokens": 1024
-                    })
-                };
-
-                let mut req_builder = client
-                    .post(&endpoint)
-                    .header("Authorization", format!("Bearer {}", clean_key))
-                    .json(&req_json);
-
-                if provider_id == "openrouter" {
-                    req_builder = req_builder
-                        .header("HTTP-Referer", "https://amiyo-flow.local")
-                        .header("X-Title", "AMIYO FLOW");
+                    body["temperature"] = temperature.into();
+                    body["max_tokens"] = limit.into();
                 }
 
-                let resp = req_builder.send().await.map_err(|e| format!("Cloud request failed: {}", e))?;
+                let send = |body: serde_json::Value| {
+                    let mut request = client.post(&endpoint).header("Authorization", format!("Bearer {}", clean_key)).json(&body);
+                    if provider_id == "openrouter" {
+                        request = request.header("X-Title", "AMIYO FLOW");
+                    }
+                    request.send()
+                };
+
+                let mut resp = send(body).await.map_err(|e| format!("Cloud request failed: {}", e))?;
+                if matches!(resp.status().as_u16(), 400 | 422) {
+                    // Some models refuse optional settings, so ask once more with only the essentials
+                    resp = send(serde_json::json!({ "model": resolved_model, "messages": messages }))
+                        .await
+                        .map_err(|e| format!("Cloud request failed: {}", e))?;
+                }
 
                 if !resp.status().is_success() {
                     let status = resp.status();
                     let err = resp.text().await.unwrap_or_default();
-                    return Err(format!("{} API error ({}): {}", provider_id, status, err));
+                    return Err(format!("{} API error ({}): {}", provider_id, status, error_message(&err)));
                 }
 
                 let parsed: ChatCompletionResponse = resp.json().await.map_err(|e| format!("Parse error: {}", e))?;
-                let text = parsed
-                    .choices
-                    .into_iter()
-                    .next()
-                    .and_then(|c| c.message.content)
-                    .unwrap_or_default();
+                let choice = parsed.choices.into_iter().next();
+                if choice.as_ref().and_then(|c| c.finish_reason.as_deref()) == Some("length") {
+                    return Err(CUT_OFF.to_string());
+                }
+                let text = choice.and_then(|c| c.message.content).unwrap_or_default();
 
                 Ok(strip_reasoning_tags(&text))
             }
@@ -501,32 +600,44 @@ impl CloudAIClient {
     }
 
     fn default_endpoint(provider: &str) -> String {
-        match provider.to_lowercase().as_str() {
-            "openai" => "https://api.openai.com/v1/chat/completions".to_string(),
-            "deepseek" => "https://api.deepseek.com/chat/completions".to_string(),
-            "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
-            "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
-            "mistral" => "https://api.mistral.ai/v1/chat/completions".to_string(),
-            "together" => "https://api.together.xyz/v1/chat/completions".to_string(),
-            "fireworks" => "https://api.fireworks.ai/inference/v1/chat/completions".to_string(),
-            "custom" => "http://localhost:1234/v1/chat/completions".to_string(),
-            _ => "https://api.openai.com/v1/chat/completions".to_string(),
-        }
+        Self::meta(provider).map(|p| p.endpoint).unwrap_or_default()
     }
 
-    fn default_model(provider: &str) -> String {
-        match provider.to_lowercase().as_str() {
-            "openai" => "gpt-4o-mini".to_string(),
-            "deepseek" => "deepseek-chat".to_string(),
-            "anthropic" => "claude-haiku-5-5".to_string(),
-            "gemini" => "gemini-2.0-flash".to_string(),
-            "groq" => "llama-3.3-70b-versatile".to_string(),
-            "openrouter" => "meta-llama/llama-3.3-70b-instruct".to_string(),
-            "mistral" => "mistral-small-latest".to_string(),
-            "together" => "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo".to_string(),
-            "fireworks" => "accounts/fireworks/models/llama-v3p1-8b-instruct".to_string(),
-            _ => "default".to_string(),
+    pub fn default_model(provider: &str) -> String {
+        Self::meta(provider).map(|p| p.default_model).unwrap_or_else(|| "default".to_string())
+    }
+
+    fn meta(provider: &str) -> Option<CloudProviderMeta> {
+        list_supported_cloud_providers().into_iter().find(|p| p.id.eq_ignore_ascii_case(provider))
+    }
+
+    /// Asks the provider which text models this key can use right now
+    pub async fn list_models(provider_id: &str, api_key: &str, custom_endpoint: Option<&str>) -> Result<Vec<String>, String> {
+        let endpoint = custom_endpoint
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| Self::default_endpoint(provider_id));
+        let client = Self::build_client(12)?;
+        let request = match provider_id {
+            "anthropic" => client
+                .get("https://api.anthropic.com/v1/models?limit=100")
+                .header("x-api-key", api_key.trim())
+                .header("anthropic-version", "2023-06-01"),
+            "gemini" => client.get(format!("{}?pageSize=200", endpoint)).header("x-goog-api-key", api_key.trim()),
+            _ => {
+                let base = endpoint.trim_end_matches('/').trim_end_matches("/chat/completions").to_string();
+                client.get(format!("{}/models", base)).bearer_auth(api_key.trim())
+            }
+        };
+        let resp = request.send().await.map_err(|e| format!("Could not load the models: {}", e))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!("Could not load the models ({}): {}", status, error_message(&body)));
         }
+        let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("Could not read the models: {}", e))?;
+        Ok(text_models(&json))
     }
 
     /// Tests connection and authentication with the given provider and selected model
@@ -538,7 +649,7 @@ impl CloudAIClient {
     ) -> Result<String, String> {
         let test_model = model.unwrap_or("");
         let start = std::time::Instant::now();
-        let _ = Self::complete(
+        let request = Self::complete(
             provider_id,
             api_key,
             test_model,
@@ -546,8 +657,10 @@ impl CloudAIClient {
             Some("You are an automated connectivity verification agent. Return ONLY 'OK'."),
             custom_endpoint,
             0.0,
-        )
-        .await?;
+        );
+        tokio::time::timeout(Duration::from_secs(25), request)
+            .await
+            .map_err(|_| "No reply within 25 seconds".to_string())??;
         let latency = start.elapsed().as_millis();
         let resolved_model = if test_model.is_empty() {
             Self::default_model(provider_id)
@@ -652,5 +765,42 @@ mod tests {
 
         let regular = "Regular output without thinking tags.";
         assert_eq!(strip_reasoning_tags(regular), regular);
+        assert_eq!(strip_reasoning_tags("Some thinking</think>Done."), "Done.");
+    }
+
+    #[test]
+    fn model_lists_keep_only_text_models() {
+        let openai = serde_json::json!({"data": [{"id": "gpt-6-luna"}, {"id": "whisper-1"}, {"id": "text-embedding-3-small"}]});
+        assert_eq!(text_models(&openai), ["gpt-6-luna"]);
+        let gemini = serde_json::json!({"models": [
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/aqa", "supportedGenerationMethods": ["generateAnswer"]}]});
+        assert_eq!(text_models(&gemini), ["gemini-3.5-flash-lite"]);
+        assert_eq!(text_models(&serde_json::json!([{"id": "meta/llama"}])), ["meta/llama"]);
+    }
+
+    #[test]
+    fn retired_models_are_replaced() {
+        let offered: Vec<String> = ["big-pro", "new-flash-lite", "other"].map(String::from).to_vec();
+        assert_eq!(choose_model("big-pro", &offered), "big-pro");
+        assert_eq!(choose_model("gone", &offered), "new-flash-lite");
+        assert_eq!(choose_model("kept", &[]), "kept");
+    }
+
+    #[test]
+    fn newer_openai_models_are_recognised() {
+        for m in ["o3-mini", "gpt-5-mini", "gpt-6.1-terra", "openai/gpt-6-luna"] {
+            assert!(is_openai_reasoning(m), "{m}");
+        }
+        for m in ["gpt-4.1-nano", "gpt-4o", "openai/gpt-oss-20b", "qwen/qwen4", "open-mistral"] {
+            assert!(!is_openai_reasoning(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn errors_are_readable() {
+        assert_eq!(error_message(r#"{"error":{"message":"Bad key"}}"#), "Bad key");
+        assert_eq!(error_message(r#"{"status":401,"detail":"Not allowed"}"#), "Not allowed");
+        assert_eq!(error_message("plain"), "plain");
     }
 }

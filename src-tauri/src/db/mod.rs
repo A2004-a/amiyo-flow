@@ -202,7 +202,6 @@ impl Database {
         // Short on purpose: every entry is also a hint to the speech engine, and this list did better
         // in a noisy room than the 31 entries it replaces.
         let default_words = [
-            ("Amiyo Garai", "Amiyo Garai", "Names"),
             ("ChatGPT", "ChatGPT", "Technical"),
             ("Claude", "Claude", "Technical"),
             ("Gemini", "Gemini", "Technical"),
@@ -267,7 +266,7 @@ impl Database {
 
         // Seed default snippets
         let default_snippets = [
-            (";sig", "Best regards,\nAmiyo Garai", "Standard Email Signature"),
+            (";sig", "Best regards,", "Standard Email Signature"),
             (";gh", "https://github.com", "GitHub Homepage"),
             (";meet", "Let's schedule a quick sync to review this.", "Meeting Request"),
             (";ty", "Thank you very much for your help!", "Thank You note"),

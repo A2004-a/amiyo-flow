@@ -1,6 +1,7 @@
 // Local On-Device AI Text Intelligence Engine (llama.cpp & Heuristic NLP)
 // Operates 100% locally with ZERO external network calls.
 
+pub mod improve;
 pub mod ollama;
 pub mod providers;
 pub mod router;
@@ -161,7 +162,7 @@ pub async fn clean_transcript_with_options(
     let styled_text = if spoken_style.as_deref() == Some("AI Prompt") {
         engineer_structured_prompt_offline(&after_snippets)
     } else {
-        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app)
+        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app, snippets)
     };
 
     // Step 5: If user enabled local llama.cpp model and binary is installed locally, run GGUF model
@@ -300,8 +301,19 @@ pub async fn clean_transcript_routed_full(
         return Ok(text_to_clean.to_string());
     }
 
-    // Spoken snippets are swapped for a marker first, so cleanup cannot alter their text
-    let marked = mark_spoken_snippets(text_to_clean, snippets);
+    // Snippets are swapped for a marker first, so cleanup cannot alter their text
+    let hidden: Vec<crate::db::SnippetItem> = snippets
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let mut item = item.clone();
+            if !item.expansion.trim().is_empty() {
+                item.expansion = snippet_marker(i);
+            }
+            item
+        })
+        .collect();
+    let marked = apply_snippets(&mark_spoken_snippets(text_to_clean, snippets), &hidden);
 
     // Step 1: Instant deterministic local pre-clean (0 MB RAM)
     let pre_cleaned = heuristic_cleanup_full_with_app(
@@ -324,7 +336,7 @@ pub async fn clean_transcript_routed_full(
     let styled_baseline = if spoken_style.as_deref() == Some("AI Prompt") {
         engineer_structured_prompt_offline(&after_snippets)
     } else {
-        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app)
+        style_dictation(&after_snippets, target_style, spoken_style.is_some(), target_app, snippets)
     };
 
     // Step 5: Resolve Route
@@ -407,7 +419,7 @@ pub async fn clean_transcript_routed_full(
     }
 
     // Cloud Engine Execution (Strictly user-authorized)
-    if router_config.mode == router::AiOperatingMode::Local {
+    if router_config.mode == router::AiOperatingMode::Local && !router_config.improve_text {
         return Err("Cloud AI execution blocked by Local-Only Privacy Mode".to_string());
     }
 
@@ -430,24 +442,25 @@ pub async fn clean_transcript_routed_full(
         }
     };
 
-    let sys_prompt = format!(
-        "{} {} {}{}Return ONLY the final transformed text without quotes or explanation.",
-        system_role,
-        task_instruction,
-        if remove_fillers { "Remove all hesitation and filler words. " } else { "" },
-        if remove_repeats { "Remove repeated stutters and duplicated words. " } else { "" }
-    );
+    // Snippets are sent as a marker: their text stays here, and the AI cannot change it
+    let to_improve = apply_snippets(&after_dict, &hidden);
+    let terms: Vec<String> = dictionary.iter().map(|d| d.replacement.trim().to_string()).filter(|t| !t.is_empty()).take(60).collect();
+    let custom_endpoint = router_config
+        .custom_endpoint
+        .as_deref()
+        .filter(|_| route.provider_id.eq_ignore_ascii_case("custom"));
 
-    match providers::CloudAIClient::complete(
+    match improve::improve(
         &route.provider_id,
         &api_key,
         &route.model,
-        &styled_baseline,
-        Some(&sys_prompt),
-        router_config.custom_endpoint.as_deref(),
-        0.1,
+        custom_endpoint,
+        &to_improve,
+        target_style,
+        &terms,
     )
     .await
+    .map(|text| expand_marked_snippets(&text, snippets))
     {
         Ok(cloud_result) => {
             auditor.record_event(
@@ -1092,6 +1105,11 @@ pub fn heuristic_cleanup_full_with_app(
             (r"\b(?i)dpc\s+kermit\b", "DeepSeek"),
             (r"\b(?i)deep\s+seek\s+coder\b", "DeepSeek Coder"),
             (r"\b(?i)deep\s+seek\s+r1\b", "DeepSeek-R1"),
+            (r"\b(?i)deep-(?:seat|seek|seap)\b", "DeepSeek"),
+            (r"\b(?i)kubernet(?:z|'s|s|e|es|ties|is|us)\b", "Kubernetes"),
+            (r"\b(?i)jit[-\s]?hu[bd]\b", "GitHub"),
+            (r"\bAnti\s+gravity\b", "Antigravity"),
+            (r"(?i)\b(1[0-2]|[1-9])\.([0-5]\d)(\s*(?:a\.?m|p\.?m)\b|\s+(?:in\s+the\s+(?:morning|afternoon|evening)|at\s+night|o'clock)\b)", "$1:$2$3"),
             (r"\b(?i)deepseek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deep\s+seek\b", "DeepSeek"),
             (r"\b(?i)deepseek\b", "DeepSeek"),
@@ -1220,6 +1238,13 @@ pub fn heuristic_cleanup_full_with_app(
             {
                 break;
             }
+            // "I scratch that itch", "let's scratch that idea": the ordinary verb
+            if matches!(trigger.as_str(), "scratch that" | "strike that")
+                && (matches!(next.as_str(), "itch" | "itches" | "one" | "idea" | "off" | "from" | "plan" | "item" | "surface")
+                    || matches!(previous.as_str(), "i" | "you" | "we" | "they" | "to" | "can" | "could" | "will" | "would" | "should" | "not" | "don't" | "let's"))
+            {
+                break;
+            }
             // "sorry" alone is usually an apology; it corrects only a value ("at five, sorry, six")
             if trigger == "sorry" && (value_kind(&next).is_none() || value_kind(&next) != value_kind(&previous)) {
                 break;
@@ -1236,6 +1261,8 @@ pub fn heuristic_cleanup_full_with_app(
                     replacement
                 } else if same_kind || replacement.split_whitespace().count() <= 2 {
                     format!("{} {}", before_words[..before_words.len() - 1].join(" "), replacement)
+                } else if trigger == "or rather" {
+                    break;
                 } else {
                     // Unclear what is being corrected: keep every word rather than guess
                     format!("{}, {}", before, replacement)
@@ -1248,8 +1275,19 @@ pub fn heuristic_cleanup_full_with_app(
         let bare_no_re = BARE_NO_RE.get_or_init(|| Regex::new(r"(?i),?\s+no[,\s]+(.+)").unwrap());
         if let Some(caps) = bare_no_re.captures(&text) {
             let before = text[..caps.get(0).unwrap().start()].trim();
-            if let Some(resolved) = resolve_pivot_backtrack(before, caps[1].trim(), 2) {
-                text = resolved;
+            // "if no key is given", "there is no event loop": "no" belongs to what follows
+            let belongs = matches!(
+                last_word(before).as_str(),
+                "if" | "when" | "where" | "while" | "there" | "there's" | "is" | "are" | "was" | "were" | "be" | "been" | "has" | "have" | "had"
+                    | "with" | "in" | "case" | "because" | "since" | "that" | "and" | "or" | "but" | "as" | "means" | "of" | "for" | "to" | "by"
+                    | "on" | "at" | "from" | "needs" | "need" | "makes" | "make" | "made" | "found" | "find" | "see" | "saw" | "got" | "get" | "says" | "said"
+            ) || caps[1].split_whitespace().take(5).skip(1).any(|w| {
+                matches!(bare(w).as_str(), "is" | "are" | "was" | "were" | "has" | "have" | "had" | "can" | "could" | "will" | "would" | "exists" | "exist")
+            });
+            if !belongs {
+                if let Some(resolved) = resolve_pivot_backtrack(before, caps[1].trim(), 2) {
+                    text = resolved;
+                }
             }
         }
     }
@@ -1275,6 +1313,11 @@ pub fn heuristic_cleanup_full_with_app(
             let mut out = String::with_capacity(text.len());
             let mut last = 0;
             for m in re.find_iter(&text) {
+                // "the ER", "ERR": initials, not a hesitation
+                let letters = m.as_str().trim_end_matches(',');
+                if letters.len() > 1 && letters.chars().all(|c| c.is_ascii_uppercase()) {
+                    continue;
+                }
                 let kept = &text[last..m.start()];
                 out.push_str(if m.as_str().ends_with(',') { kept.trim_end().trim_end_matches(',') } else { kept });
                 last = m.end();
@@ -1403,6 +1446,7 @@ pub fn heuristic_cleanup_full_with_app(
             (r"(?i)\s+(?:exclamation mark|exclamation point)\b", "!"),
             (r"(?i)\s+colon\b", ":"),
             (r"(?i)\s+semicolon\b", ";"),
+            (r"(?i)\s+(?:new paragraph)\b", "\n\n"),
             (r"(?i)\s+(?:new line|newline)\b", "\n"),
             // Spoken written percentages & numbers
             (r"(?i)\b(?:one hundred|hundred)\s+percent\b", "100%"),
@@ -1500,11 +1544,19 @@ pub fn heuristic_cleanup_full_with_app(
     });
 
     for (re, repl) in punct_patterns {
-        let is_mark = matches!(*repl, "." | "," | "?" | "!" | ":" | ";" | "\n");
+        let is_mark = matches!(*repl, "." | "," | "?" | "!" | ":" | ";" | "\n" | "\n\n");
         text = replace_if(re, &text, repl, |before, after| {
             let previous = last_word(before);
             if is_mark {
                 // "the period after the war", "a new line of shoes": the noun, not a command
+                if before.ends_with(',') && after.starts_with(',') {
+                    // An item in a list ("tab, newline, and space"), unless a new clause follows
+                    // ("Dear Sam, new line, thanks for your help")
+                    let next = after[1..].split([',', '.', '!', '?']).next().unwrap_or_default();
+                    return repl.starts_with('\n')
+                        && next.split_whitespace().count() >= 3
+                        && !matches!(first_word(next).as_str(), "and" | "or");
+                }
                 if before.ends_with(['.', ',', '?', '!']) {
                     return true;
                 }
@@ -1513,7 +1565,13 @@ pub fn heuristic_cleanup_full_with_app(
                     "the" | "a" | "an" | "this" | "that" | "each" | "every" | "any" | "one" | "same" | "first" | "last" | "second"
                         | "time" | "trial" | "grace" | "waiting" | "notice" | "short" | "long" | "difficult" | "hard" | "brief" | "whole"
                         | "entire" | "our" | "their" | "your" | "my" | "his" | "her" | "no" | "of" | "per" | "new" | "quiet" | "busy"
-                );
+                        | "trailing" | "leading" | "initial" | "final" | "ordinary" | "literal" | "missing" | "extra" | "single" | "double" | "by" | "with" | "or" | "and"
+                ) || after.starts_with('-')
+                    || matches!(
+                        first_word(after).as_str(),
+                        "separated" | "delimited" | "separator" | "character" | "characters" | "symbol" | "sign" | "key" | "splice"
+                    )
+                    || (matches!(*repl, "\n" | "\n\n" | ":" | ";") && matches!(first_word(after).as_str(), "is" | "are" | "was" | "were" | "has" | "and" | "or" | "arguments"));
                 // A full stop ends something: the end of the text, or a new sentence or line
                 let ends_here = !matches!(*repl, "." | "?" | "!")
                     || after.trim().is_empty()
@@ -1528,6 +1586,11 @@ pub fn heuristic_cleanup_full_with_app(
             }
             !(repl.starts_with('#') && matches!(previous.as_str(), "phone" | "mobile" | "account" | "a" | "the" | "card" | "whatsapp" | "my" | "your"))
         });
+    }
+
+    // "New line, thanks" or "New paragraph. Thanks": the mark belonged to the command
+    for mark in ["\n, ", "\n. "] {
+        text = text.replace(mark, "\n");
     }
 
     // Spoken quotes, parentheses, and brackets
@@ -1547,7 +1610,7 @@ pub fn heuristic_cleanup_full_with_app(
     text = bracket_re.replace_all(&text, "[$1]").to_string();
 
     // Clean up duplicate commas or comma followed by period
-    let dup_commas = DUP_COMMAS_RE.get_or_init(|| Regex::new(r",\s*,+").unwrap());
+    let dup_commas = DUP_COMMAS_RE.get_or_init(|| Regex::new(r",[ \t]*,+").unwrap());
     text = dup_commas.replace_all(&text, ",").to_string();
 
     let comma_period = COMMA_PERIOD_RE.get_or_init(|| Regex::new(r",\s*\.").unwrap());
@@ -1593,7 +1656,8 @@ pub fn heuristic_cleanup_full_with_app(
     // 8. Capitalize initial letter and ensure ending punctuation per paragraph (smart question mark or period)
     if !text.is_empty() {
         let mut lines = Vec::new();
-        for line in text.split('\n') {
+        let line_count = text.split('\n').count();
+        for (index, line) in text.split('\n').enumerate() {
             let mut trimmed = line.trim();
             // Trim leading punctuation left behind by removed fillers (e.g. ", we can deploy" -> "we can deploy")
             while let Some(rest) = trimmed.strip_prefix([',', ';', ':', '.', '-', ' ']) {
@@ -1619,6 +1683,12 @@ pub fn heuristic_cleanup_full_with_app(
                 }
             } else if formatted_line.ends_with('"') || formatted_line.ends_with(')') || formatted_line.ends_with(']') {
                 // Preserved closing quote / bracketed clause without altering interior
+            } else if formatted_line.ends_with(',') {
+                // "Dear Sam," keeps its comma above the next line; a final one becomes a full stop
+                if index + 1 == line_count {
+                    formatted_line.pop();
+                    formatted_line.push('.');
+                }
             } else if !is_incomplete_sentence(&formatted_line)
                 && !formatted_line.ends_with('.')
                 && !formatted_line.ends_with('?')
@@ -1841,7 +1911,7 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)windows\s+11\b", "Windows 11"),
             (r"\b(?i)a\s+operating\s+system\b", "an operating system"),
             // Indefinite article grammar corrections ("a" before vowel sounds)
-            (r"\b(?i)\ba\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ios|ipados|ubuntu|android|arch\s+linux|alpine\s+linux|openbsd|ai|ai\s+agents?)\b", "an $1"),
+            (r"(?i)(^|[^-\w])a\s+(operating\s+system|application|api|sdk|interface|update|issue|error|exception|endpoint|object|instance|array|integration|algorithm|optimization|option|os|ios|ipados|ubuntu|android|arch\s+linux|alpine\s+linux|openbsd|ai|ai\s+agents?)\b", "${1}an $2"),
             (r"\b(?i)by\s+windows\s+11\b", "for Windows 11"),
             // Image 2: AI Agents, DeepSeek & ChatGPT Acoustic Homophones
             (r"\b(?i)(?:and\s+)?head[- ]plot\b", "Hey Claude"),
@@ -1856,6 +1926,11 @@ pub fn polish_sentence_structure(input: &str) -> String {
             (r"\b(?i)DPC\s+Kermit\b", "DeepSeek"),
             (r"\b(?i)deep\s+seek\s+coder\b", "DeepSeek Coder"),
             (r"\b(?i)deep\s+seek\s+r1\b", "DeepSeek-R1"),
+            (r"\b(?i)deep-(?:seat|seek|seap)\b", "DeepSeek"),
+            (r"\b(?i)kubernet(?:z|'s|s|e|es|ties|is|us)\b", "Kubernetes"),
+            (r"\b(?i)jit[-\s]?hu[bd]\b", "GitHub"),
+            (r"\bAnti\s+gravity\b", "Antigravity"),
+            (r"(?i)\b(1[0-2]|[1-9])\.([0-5]\d)(\s*(?:a\.?m|p\.?m)\b|\s+(?:in\s+the\s+(?:morning|afternoon|evening)|at\s+night|o'clock)\b)", "$1:$2$3"),
             (r"\b(?i)deepseek\s+r1\b", "DeepSeek-R1"),
             (r"\b(?i)deep\s+seek\b", "DeepSeek"),
             (r"\b(?i)deepseek\b", "DeepSeek"),
@@ -2160,6 +2235,10 @@ pub fn heuristic_cleanup(input: &str) -> String {
     heuristic_cleanup_with_options(input, true, true, true)
 }
 
+fn is_all_caps(word: &str) -> bool {
+    word.chars().any(char::is_alphabetic) && !word.chars().any(char::is_lowercase)
+}
+
 /// Deduplicates adjacent repeated words ("the the" -> "the", "we, we" -> "we")
 pub fn remove_duplicate_words(input: &str) -> String {
     let words: Vec<&str> = input.split_whitespace().collect();
@@ -2178,6 +2257,11 @@ pub fn remove_duplicate_words(input: &str) -> String {
         let deliberate = clean_word.chars().any(|c| c.is_numeric())
             || is_number_word(&clean_word)
             || prev_word.ends_with(['.', '?', '!', ';'])
+            // "the line you want to change, change it": only small words are stuttered across a comma
+            || (prev_word.ends_with(',') && !matches!(clean_word.as_str(), "the" | "a" | "an" | "i" | "we" | "you" | "he" | "she" | "they" | "it" | "to" | "of" | "in" | "on" | "at" | "for" | "with" | "and" | "but" | "or" | "is" | "was" | "are" | "my" | "our" | "your" | "this" | "if" | "can" | "will"))
+            // "the value VALUE", "a header named 'name'": a name, not a repeat
+            || (clean_word.len() > 1 && is_all_caps(word) != is_all_caps(prev_word))
+            || word.starts_with(['\'', '"']) != prev_word.starts_with(['\'', '"'])
             || matches!(clean_word.as_str(), "very" | "really" | "so" | "much" | "many" | "far" | "long" | "more" | "no" | "yes" | "never" | "again" | "had" | "that" | "bye" | "ha" | "please" | "well" | "there");
 
         if clean_word.is_empty() || deliberate || clean_word != clean_prev {
@@ -2217,7 +2301,11 @@ pub fn remove_repeated_phrases(input: &str) -> String {
                 let second: Vec<String> = words[i + n..i + 2 * n].iter().map(|w| clean_token(w)).collect();
                 let new_sentence = words[i + n - 1].ends_with(['.', '?', '!', ';']);
                 let reads_numbers = first.iter().any(|t| is_number_word(t));
-                if first.iter().all(|t| !t.is_empty()) && !new_sentence && !reads_numbers && first == second {
+                // "after saving the history, the history file": a new clause, not a stutter
+                let new_clause = n == 2
+                    && words[i + n - 1].ends_with(',')
+                    && !matches!(first[0].as_str(), "i" | "we" | "you" | "he" | "she" | "they" | "it" | "and" | "but" | "so" | "if");
+                if first.iter().all(|t| !t.is_empty()) && !new_sentence && !new_clause && !reads_numbers && first == second {
                     for w in &words[i..i + n - 1] {
                         result.push((*w).to_string());
                     }
@@ -2581,75 +2669,89 @@ pub fn engineer_structured_prompt_offline(text: &str) -> String {
 
 /// Formats text into clean bullet points (- item)
 pub fn transform_to_bullet_points(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
+    static END_RE: OnceLock<Regex> = OnceLock::new();
+    static ITEM_RE: OnceLock<Regex> = OnceLock::new();
+    let end_re = END_RE.get_or_init(|| Regex::new(r"[.?!;]\s+|\n+").unwrap());
+    let item_re = ITEM_RE.get_or_init(|| Regex::new(r"(?i),\s+(?:and\s+|plus\s+)?(?:also\s+)?|\s+and\s+(?:also\s+)?").unwrap());
 
-    let re = Regex::new(r"(?:\.\s+|\;\s+|\n+|,\s*(?:and\s+also|and|also|plus)\s+)").unwrap();
-    let parts: Vec<&str> = re
-        .split(trimmed)
-        .map(|s| s.trim().trim_matches(|c: char| c == '.' || c == ',' || c == '-'))
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    if parts.len() <= 1 {
-        let and_re = Regex::new(r"\s+and\s+").unwrap();
-        let and_parts: Vec<&str> = and_re
-            .split(trimmed)
-            .map(|s| s.trim().trim_matches(|c: char| c == '.' || c == ','))
-            .filter(|s| !s.is_empty())
-            .collect();
-        if and_parts.len() > 1 {
-            return and_parts
-                .iter()
-                .map(|item| {
-                    let mut c = item.chars();
-                    let f = c.next().unwrap_or(' ').to_uppercase();
-                    format!("- {}{}", f, c.as_str())
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+    // One bullet for each sentence
+    let mut parts: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for m in end_re.find_iter(text) {
+        if m.as_str().starts_with('.') && ends_with_abbreviation(&text[..m.start()]) {
+            continue;
         }
-        return format!("- {}", trimmed);
+        // A question or exclamation mark stays
+        let end = if m.as_str().starts_with(['?', '!']) { m.start() + 1 } else { m.start() };
+        parts.push(&text[start..end]);
+        start = m.end();
+    }
+    parts.push(&text[start..]);
+    parts.retain(|p| p.chars().any(char::is_alphanumeric));
+
+    // A single sentence that is a list of short items: one bullet for each item
+    if let [only] = parts[..] {
+        let items: Vec<&str> = item_re.split(only).filter(|i| !i.trim().is_empty()).collect();
+        if items.len() >= 3 && !only.contains('"') && items.iter().all(|i| i.split_whitespace().count() <= 5) {
+            parts = items;
+        }
     }
 
     parts
         .iter()
-        .map(|item| {
+        .map(|part| {
+            let mut item = part.trim().trim_start_matches(['-', ',']).trim_start();
+            if let Some(cut) = item.strip_suffix(['.', ',', ';']) {
+                if !ends_with_abbreviation(cut) {
+                    item = cut;
+                }
+            }
             let mut c = item.chars();
-            let f = c.next().unwrap_or(' ').to_uppercase();
+            let f: String = c.next().into_iter().flat_map(char::to_uppercase).collect();
             format!("- {}{}", f, c.as_str())
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// Formats text as an executive email with Subject and Body
-pub fn transform_to_email_format(text: &str) -> String {
+/// Formats text as an email with a subject, greeting and sign-off
+pub fn transform_to_email_format(text: &str, signature: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return String::new();
     }
 
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    let subject_words = if words.len() > 6 {
-        words[..6].join(" ")
-    } else {
-        trimmed.to_string()
-    };
-    let clean_subject = subject_words.trim_matches(|c: char| !c.is_alphanumeric() && c != ' ');
+    let mut subject: Vec<&str> = trimmed.lines().next().unwrap_or_default().split_whitespace().take(6).collect();
+    // Do not stop at a word that leads on to the next one
+    while subject.len() > 2
+        && matches!(last_word(&subject.join(" ")).as_str(), "the" | "a" | "an" | "to" | "of" | "and" | "or" | "for" | "in" | "on" | "at" | "with" | "that" | "because" | "but" | "is" | "until" | "my" | "your" | "our")
+    {
+        subject.pop();
+    }
+    let subject = subject.join(" ");
+    let subject = subject.trim_matches(|c: char| !c.is_alphanumeric() && c != ' ');
 
-    format!(
-        "Subject: {}\n\nHi team,\n\n{}\n\nBest regards,\nAmiyo Garai",
-        clean_subject,
-        trimmed
-    )
+    let greeted = matches!(first_word(trimmed).as_str(), "hi" | "hello" | "hey" | "dear");
+    let greeting = if greeted { "" } else { "Hello,\n\n" };
+    let signature = signature.trim();
+    let sign_off = if signature.is_empty() || trimmed.ends_with(signature) { String::new() } else { format!("\n\n{}", signature) };
+    format!("Subject: {}\n\n{}{}{}", subject, greeting, trimmed, sign_off)
 }
 
-/// Styles a dictation. As the everyday style, "Professional" keeps the speaker's own words, tidied;
-/// rephrasing ("asap" -> "at your earliest convenience") happens only when asked for by voice.
-fn style_dictation(text: &str, style: &str, asked_by_voice: bool, target_app: &str) -> String {
+/// The user's own signature snippet, for emails
+fn email_signature(snippets: &[crate::db::SnippetItem]) -> &str {
+    snippets
+        .iter()
+        .find(|s| s.trigger.trim() == ";sig")
+        .or_else(|| snippets.iter().find(|s| s.description.to_lowercase().contains("signature")))
+        .map(|s| s.expansion.as_str())
+        .unwrap_or("Best regards,")
+}
+
+fn style_dictation(text: &str, style: &str, asked_by_voice: bool, target_app: &str, snippets: &[crate::db::SnippetItem]) -> String {
+    if style.eq_ignore_ascii_case("email") {
+        return transform_to_email_format(text, email_signature(snippets));
+    }
     let rephrases = matches!(style.to_lowercase().as_str(), "professional" | "business");
     if rephrases && !asked_by_voice {
         text.to_string()
@@ -2712,7 +2814,7 @@ pub fn apply_style_formatting(text: &str, style: &str, _target_app: &str) -> Str
             transform_to_bullet_points(text)
         }
         "email" => {
-            transform_to_email_format(text)
+            transform_to_email_format(text, "Best regards,")
         }
         _ => text.to_string(),
     }

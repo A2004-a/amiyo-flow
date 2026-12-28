@@ -395,6 +395,8 @@ pub fn run() {
             commands::set_cloud_api_key,
             commands::delete_cloud_api_key,
             commands::has_cloud_api_key,
+            commands::set_ai_improvement,
+            commands::refresh_cloud_models,
             commands::test_cloud_provider,
             commands::get_ai_router_config,
             commands::save_ai_router_config,

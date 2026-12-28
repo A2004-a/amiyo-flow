@@ -186,7 +186,7 @@ fn unseen_sentences_are_left_alone() {
 fn dictionary_is_short_and_matches_hyphenated_names() {
     let db = amiyo_flow_lib::db::Database::new_in_memory().unwrap();
     let words = db.get_dictionary().unwrap();
-    assert_eq!(words.len(), 11);
+    assert_eq!(words.len(), 10);
     let fix = |t: &str| amiyo_flow_lib::ai::apply_dictionary(t, &words);
     assert_eq!(fix("Open Anti-Gravity and ask claude."), "Open Antigravity and ask Claude.");
     assert_eq!(fix("The type-script file is new."), "The TypeScript file is new.");
@@ -239,7 +239,7 @@ async fn misheard_chatgpt_is_fixed() {
 
 #[tokio::test]
 async fn snippets_work_by_voice() {
-    let signature = "Best regards,\nAmiyo Garai";
+    let signature = "Best regards,";
     for said in ["Insert snippet signature.", "Insert my signature snippet", "Snippet, signature.", "Semicolon Sig."] {
         assert_eq!(typed(said).await, signature, "{said}");
     }
@@ -247,4 +247,82 @@ async fn snippets_work_by_voice() {
     assert_eq!(typed("Snippet, thank you.").await, "Thank you very much for your help!");
     assert_eq!(typed("Insert snippet meeting request.").await, "Let's schedule a quick sync to review this.");
     assert_eq!(typed("Please use the GitHub snippet for the link.").await, "Please https://github.com for the link.");
+}
+
+#[test]
+fn ordinary_sentences_keep_every_word() {
+    for text in [
+        "I scratch that itch every day.",
+        "Let's scratch that idea and start again.",
+        "I can go to the shop, or rather, my brother can.",
+        "Press the key if one is given, or any key if no key is given.",
+        "It stops if an event loop is running, or if no event loop is running.",
+        "The file has a trailing newline.",
+        "If you work with comma-separated values, be careful.",
+        "Names are separated by comma characters.",
+        "She works in the ER on Fridays.",
+        "The deep-sea divers found a deep-seated problem.",
+        "Version 6.30 is out and the rate is 6.30%.",
+        "After saving the history, the history file is closed.",
+        "The -a option shows everything.",
+        "Use a space, newline, or tab.",
+        "Read the line you want to change, change it, and print it.",
+        "It holds arrays of hashes, hashes of arrays, and more.",
+    ] {
+        assert_eq!(heuristic_cleanup(text), text);
+    }
+    // Real corrections and stutters are still handled
+    assert_eq!(heuristic_cleanup("Send it Friday, scratch that, Monday."), "Send it Monday.");
+    assert_eq!(heuristic_cleanup("I need a option."), "I need an option.");
+    assert_eq!(heuristic_cleanup("I, I think the, the plan works."), "I think the plan works.");
+}
+
+#[test]
+fn bullet_points_do_not_break_sentences() {
+    use amiyo_flow_lib::ai::transform_to_bullet_points as bullets;
+    assert_eq!(bullets("It cost me an arm and a leg."), "- It cost me an arm and a leg");
+    assert_eq!(bullets("The meeting is at 3 p.m. on Monday. Can you come? Bring notes."), "- The meeting is at 3 p.m. on Monday\n- Can you come?\n- Bring notes");
+    assert_eq!(bullets("Milk, eggs and bread."), "- Milk\n- Eggs\n- Bread");
+}
+
+#[tokio::test]
+async fn emails_are_signed_with_the_users_own_signature() {
+    use amiyo_flow_lib::{ai, db::Database, security::network_audit::NetworkAuditor};
+    let mut snippets = Database::new_in_memory().unwrap().get_snippets().unwrap();
+    snippets.iter_mut().find(|s| s.trigger == ";sig").unwrap().expansion = "Thanks,\nSam".into();
+    let write = |text: &'static str, snippets: Vec<_>| async move {
+        ai::clean_transcript_routed_full(&Default::default(), text, "Email", "", &[], &snippets, &NetworkAuditor::new(), true, true, true, true, &[]).await.unwrap()
+    };
+    assert_eq!(write("The report is ready.", snippets.clone()).await, "Subject: The report is ready\n\nHello,\n\nThe report is ready.\n\nThanks,\nSam");
+    assert_eq!(write("Hi Ana, the report is ready.", snippets).await, "Subject: Hi Ana, the report is ready\n\nHi Ana, the report is ready.\n\nThanks,\nSam");
+}
+
+#[test]
+fn common_mishearings_are_spelled_correctly() {
+    for (heard, want) in [
+        ("I installed Docker and Kubernetz on Windows 11.", "I installed Docker and Kubernetes on Windows 11."),
+        ("I installed Docker and Kubernet's on Windows 11.", "I installed Docker and Kubernetes on Windows 11."),
+        ("I installed Docker and Kubernets on my laptop.", "I installed Docker and Kubernetes on my laptop."),
+        ("Push the code to jit-hud when the tests pass.", "Push the code to GitHub when the tests pass."),
+        ("Open Anti gravity and start a new project.", "Open Antigravity and start a new project."),
+        ("I used deep-seat for maths.", "I used DeepSeek for maths."),
+        ("My flight leaves at 6.30 in the morning.", "My flight leaves at 6:30 in the morning."),
+    ] {
+        assert_eq!(heuristic_cleanup(heard), want);
+    }
+}
+
+#[test]
+fn spoken_lines_and_paragraphs_work() {
+    for (heard, want) in [
+        ("Dear Sam comma new line thanks for your help exclamation mark", "Dear Sam,\nThanks for your help!"),
+        ("Dear Sam, new line, thanks for your help.", "Dear Sam,\nThanks for your help."),
+        ("This is the first point new paragraph this is the second point", "This is the first point.\n\nThis is the second point."),
+        ("This is the first point. New paragraph. This is the second point.", "This is the first point.\n\nThis is the second point."),
+        ("Please start a new paragraph after the title.", "Please start a new paragraph after the title."),
+        ("The new paragraph is too long.", "The new paragraph is too long."),
+        ("She added a new line of shoes.", "She added a new line of shoes."),
+    ] {
+        assert_eq!(heuristic_cleanup(heard), want);
+    }
 }

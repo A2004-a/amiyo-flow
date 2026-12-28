@@ -234,7 +234,7 @@ export const LocalModels: React.FC = () => {
                 sysStatus && !sysStatus.is_offline_ready ? 'text-amber-300' : 'text-emerald-300'
               }`}
             >
-              100% On-Device Processing Guaranteed
+              Speech recognition on this computer
             </span>
             {sysStatus && !sysStatus.is_offline_ready ? (
               <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
@@ -249,9 +249,6 @@ export const LocalModels: React.FC = () => {
                 OFFLINE READY
               </span>
             )}
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-              0 CLOUD API CALLS
-            </span>
             <button
               type="button"
               onClick={() => loadModels(true)}
@@ -263,8 +260,8 @@ export const LocalModels: React.FC = () => {
             </button>
           </div>
           <p className="text-xs text-zinc-300 leading-relaxed">
-            All speech transcription, AI text cleanup, and keystroke injection execute exclusively on your local hardware. 
-            Zero audio or text packets ever leave your machine. Functions with 100% feature completeness with physical Wi-Fi and Ethernet disconnected.
+            These models work without the internet. Your text is only sent out if you turn on AI improvement in Cloud Providers,
+            or choose Cloud or Hybrid mode in AI Router.
           </p>
           {sysStatus && sysStatus.runtime_available === false && (
             <div className="mt-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 space-y-1">

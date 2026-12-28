@@ -779,7 +779,7 @@ ${meeting.transcript}
         )}
         {/* Quick Title Suggestion Chips */}
         {!isRecording && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 pb-1 text-[11px]">
             <span className="text-slate-500 font-medium shrink-0 flex items-center gap-1">
               <Bookmark className="w-3 h-3 text-cyan-400" /> Templates:
             </span>
@@ -981,7 +981,7 @@ ${meeting.transcript}
 
             {/* Category Filter Pills: All 6 Categories Supported */}
             <div className="flex items-center justify-between gap-1 text-[11px]">
-              <div className="flex items-center gap-1 overflow-x-auto py-1 scrollbar-none max-w-[200px] sm:max-w-[240px]">
+              <div className="flex flex-wrap items-center gap-1 py-1">
                 <button
                   onClick={() => setFilterCategory('all')}
                   className={`px-2 py-0.5 rounded-md font-medium whitespace-nowrap transition-all cursor-pointer ${
@@ -1124,7 +1124,7 @@ ${meeting.transcript}
           {selectedMeeting ? (
             <div className="p-6 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-5 shadow-lg">
               {/* Detail Header Bar */}
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-800 pb-4">
+              <div className="flex flex-col xl:flex-row xl:items-start justify-between gap-4 border-b border-slate-800 pb-4">
                 <div className="space-y-1.5 flex-1 min-w-0">
                   {/* Inline Editable Title */}
                   {!isEditingTitle ? (
@@ -1369,6 +1369,7 @@ ${meeting.transcript}
                       />
                       <button
                         onClick={handleAddDecision}
+                        title="Add decision"
                         disabled={!newDecision.trim()}
                         className="p-1 rounded-lg bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30 disabled:opacity-40 cursor-pointer"
                       >
@@ -1484,6 +1485,7 @@ ${meeting.transcript}
                       />
                       <button
                         onClick={handleAddActionItem}
+                        title="Add action item"
                         disabled={!newActionItem.trim()}
                         className="p-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 disabled:opacity-40 cursor-pointer"
                       >

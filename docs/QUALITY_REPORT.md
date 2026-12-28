@@ -190,6 +190,20 @@ This report consolidates the complete quality assurance suite for AMIYO FLOW: th
 | BUG-084 | Medium | Recognition | "ChatGPT" typed as "chat GVD" or "chat GPT" | Spelling variants not covered | Variants added | FIXED |
 | BUG-085 | Medium | Recording | Recording carried on silently after the microphone disconnected | Stream error only logged | The dictation is finished with what was said so far. Not tested with real hardware | FIXED |
 | BUG-086 | Medium | Local models | Downloads fetched full-size files while listing compact ones; accuracy and latency figures were never measured | Wrong file name, invented figures | Compact files, real sizes, unmeasured figures removed | FIXED |
+| BUG-087 | High | Cloud AI | A saved API key had no effect on dictation, and neither did the model picked for a provider | Routing stayed on Local until changed on another page | Saving a key turns on text improvement. Speech stays local, and the local text is used if the AI fails. Covered by tests/ai_improve.rs with a stand-in server | FIXED |
+| BUG-088 | High | Cloud AI | A reply cut off at 1024 tokens replaced the whole dictation | The finish reason was ignored | Cut-off, empty and much too long or short replies are refused | FIXED |
+| BUG-089 | Medium | Cloud AI | GPT-5 and newer were sent settings they refuse; several listed models no longer exist | Old request format and fixed model lists | New format with a plain retry, and the list is loaded from the provider | FIXED |
+| BUG-090 | Medium | Security | The Gemini key was part of the web address, which can appear in error messages | Key sent as a query parameter | Sent as a header | FIXED |
+| BUG-091 | Low | Snippets | A typed trigger such as ";sig" after a word became "; sig" | Cleanup ran before the trigger was replaced | Triggers are protected before cleanup | FIXED |
+| BUG-092 | High | Cleanup | Ordinary sentences lost words: "I scratch that itch", "or any key if no key is given", "a trailing newline", "comma-separated", "the ER" | Correction, punctuation, stutter and filler rules matched normal speech | Rules check the words around them. Checked on 10,000 sentences; covered by tests/faithful_text.rs | FIXED |
+| BUG-093 | High | Email style | Every email was signed with the developer's name and began "Hi team" | Fixed text in the code | Uses the user's own signature snippet, and keeps a spoken greeting | FIXED |
+| BUG-094 | Medium | Bullet points | Sentences were split at every "and", and after "p.m." | Simple split rule | One bullet per sentence; only short lists are split into items | FIXED |
+| BUG-095 | Low | Layout | Meeting title was squeezed by the export buttons in small windows | Side-by-side layout at every size | Buttons move below the title | FIXED |
+| BUG-096 | Medium | Speed | The app stayed busy for 0.4 s after typing, blocking the next dictation | It waited for the clipboard to be restored | Clipboard is restored in the background; a second paste waits its turn | FIXED |
+| BUG-097 | Low | Spelling | "Kubernetz", "deep-seat", "6.30 in the morning" | Common mishearings | Corrected in cleanup; covered by tests/faithful_text.rs | FIXED |
+| BUG-098 | High | Accuracy | Echo and background noise caused wrong words, and a name from the dictionary could replace what was said ("The meeting room" became "Amiyo") | The first result was always used, however unsure the engine was | Unsure sentences are heard again without the word hints and with less rumble; the most confident result is kept. On 300 unseen recordings (100 sentences, 8 computer voices, 5 noise conditions) wrong words fell from 4.35% to 3.75% | FIXED (macOS) |
+| BUG-099 | Medium | Cleanup | "Dear Sam comma new line" became "Dear Sam,.", and "new paragraph" was not recognised | Full stop added after every line; command missing | Lines keep their comma; "new paragraph" added; covered by tests/faithful_text.rs | FIXED |
+| BUG-100 | Low | Dashboard | "3.6x faster" and "Fully Connected" were shown whatever the user did | Fixed text | Speed is calculated from real dictations; the label says "No setup needed" | FIXED |
 
 ---
 

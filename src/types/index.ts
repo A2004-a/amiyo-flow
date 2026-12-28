@@ -190,6 +190,7 @@ export interface AiRouterConfig {
   custom_endpoint?: string;
   task_rules: Record<string, TaskRoutingRule>;
   allow_cloud_fallback: boolean;
+  improve_text?: boolean;
 }
 
 export interface NetworkAuditEvent {

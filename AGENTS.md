@@ -7,6 +7,7 @@ AMIYO FLOW is a commercial-grade, universal AI voice typing desktop application 
 ### STRICT RULES:
 1. **Zero External AI Cloud APIs**:
    - Under no circumstances shall the application make calls to OpenAI, Claude, Gemini, Groq, Deepgram, or any remote speech-to-text / LLM service for normal dictation functionality.
+   - Exception, requested by the owner: after the user adds an API key, dictated text (never audio) may be sent to that provider to improve it. It must be easy to turn off, and the local text is used if it fails.
    - Core speech recognition must run locally via `whisper.cpp` / local quantized models.
    - Core text intelligence must run locally via `llama.cpp` / local quantized GGUF models and local rule-based heuristic intelligence.
    - Core voice activity detection must run locally via local Silero VAD / adaptive energy-spectral VAD.

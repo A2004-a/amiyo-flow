@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Mic,
   Square,
@@ -13,7 +13,7 @@ import {
 import { useDictationStore } from '../../stores/useDictationStore';
 import { AudioVisualizer } from '../visualizer/AudioVisualizer';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
-import { isTauri, api } from '../../lib/tauri';
+import { isTauri, api, onDictationEvent } from '../../lib/tauri';
 
 export const PillWidget: React.FC = () => {
   const {
@@ -67,6 +67,12 @@ export const PillWidget: React.FC = () => {
   };
 
   // Keyboard shortcut: Escape to instantly dismiss & remove widget
+  const [improving, setImproving] = useState(false);
+  useEffect(() => onDictationEvent('amiyo-improving-text', () => setImproving(true)), []);
+  useEffect(() => {
+    if (state !== 'processing') setImproving(false);
+  }, [state]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -143,7 +149,7 @@ export const PillWidget: React.FC = () => {
           <div className="text-[11px] font-semibold text-slate-200 truncate flex items-center gap-1">
             {state === 'recording' && (targetApp?.process_name && targetApp.process_name !== 'unknown.exe' ? targetApp.process_name : 'Active App')}
             {state === 'paused' && 'Paused'}
-            {state === 'processing' && 'Transcribing...'}
+            {state === 'processing' && (improving ? 'Improving...' : 'Transcribing...')}
             {state === 'inserting' && 'Typing...'}
             {state === 'completed' && (cleanedText ? 'Inserted!' : 'No speech')}
             {state === 'failed' && (errorMessage ? 'Notice' : 'Ready')}

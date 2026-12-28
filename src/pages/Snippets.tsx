@@ -112,7 +112,7 @@ export const Snippets: React.FC = () => {
               rows={3}
               value={expansion}
               onChange={(e) => setExpansion(e.target.value)}
-              placeholder="Best regards,\nAmiyo Garai\nEngineering Lead"
+              placeholder="Best regards,\nYour name"
               required
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-500 font-mono"
             />

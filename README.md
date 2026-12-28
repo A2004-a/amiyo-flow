@@ -6,7 +6,7 @@
 
 **Speak instead of typing, in any app. Your voice stays on your computer.**
 
-![Version](https://img.shields.io/badge/version-1.1.3-3b82f6)
+![Version](https://img.shields.io/badge/version-1.1.4-3b82f6)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-0ea5e9)
 [![CI](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-22c55e)
@@ -20,11 +20,13 @@ AMIYO FLOW is a desktop dictation app. Press a hotkey, say what you want to writ
 ## Features
 
 - **Works across apps.** Dictate with one hotkey, and a small floating pill shows that it's listening.
-- **Offline by default.** Speech is recognised on your device with whisper.cpp. Cloud AI is optional and uses your own API key.
+- **Offline by default.** On a Mac, speech is recognised on your device by the built-in whisper.cpp engine.
+- **Listens again when unsure.** If background noise makes a sentence unclear, the Mac app checks it again and keeps the more confident result.
 - **Cleans up, without rewriting you.** It removes "um", stutters and false starts, and fixes punctuation, while ordinary sentences keep your words.
-- **Learns your vocabulary.** Add names and technical terms to help it hear and spell them correctly.
-- **Snippets.** Say "insert snippet signature" to insert text you use often.
-- **Writing styles.** Casual, Professional, Academic, Developer, AI Prompt or Raw.
+- **Optional AI polish.** Add your own API key from NVIDIA, OpenAI or another provider, and an AI model improves the text. Your voice isn't sent.
+- **Knows your vocabulary.** Add names and technical terms to help it hear and spell them correctly.
+- **Snippets.** Insert text you use often by saying its name.
+- **Writing styles.** Professional, Casual, Developer, Academic, AI Prompt or Raw.
 - **Meeting notes.** Record longer sessions and get a summary, decisions and action items.
 
 ## Screenshots
@@ -37,11 +39,11 @@ AMIYO FLOW is a desktop dictation app. Press a hotkey, say what you want to writ
 
 ## Install
 
-### macOS (Apple Silicon)
+### macOS 11 or newer (Apple Silicon)
 
 There is no ready-made download yet, so [build the installer](#build-from-source) first. Then:
 
-1. Open `AMIYO FLOW_1.1.3_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
+1. Open `AMIYO FLOW_1.1.4_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
 2. The app isn't notarized by Apple. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 3. Allow **Microphone** when asked.
 4. Turn on AMIYO FLOW under **System Settings > Privacy & Security > Accessibility**, so it can type into other apps. Without this, your text is copied to the clipboard instead.
@@ -65,33 +67,67 @@ Speech recognition isn't built into the Windows version. Install one of these fi
 2. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> and speak.
 3. Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> again to finish, or stop talking and it finishes by itself after a short pause.
 
-You can change the hotkey and the length of the pause in the app.
+You can change the hotkey and the length of the pause in **Settings**.
+
+### Things you can say
+
+| Say | You get |
+|---|---|
+| "Send it on Monday, no wait, Tuesday" | Send it on Tuesday. |
+| "Meet me at five, scratch that, meet me at six" | Meet me at six. |
+| "Is it ready question mark" | Is it ready? |
+| "Dear Sam comma new line thanks for your help" | Dear Sam,<br>Thanks for your help. |
+| "This is the first point new paragraph this is the second point" | Two paragraphs |
+| "Insert snippet signature" | Your saved signature |
+| "As an email: the report is ready" | An email with a subject, greeting and signature |
+
+## Improve your text with AI (optional)
+
+Without a key, text is cleaned up by rules on your computer. To have an AI model improve it as well:
+
+1. Open **Cloud Providers** and choose a provider.
+2. Paste your API key and save it. The app tests the key first.
+3. **Improve my text with AI** turns on. Switch it off at any time.
+
+<img src="docs/screenshots/cloud-providers.jpg" alt="Cloud Providers: the AI switch and API key boxes" width="700">
+
+Supported providers: NVIDIA, OpenAI (ChatGPT), Claude, Gemini, DeepSeek, Groq, OpenRouter, Mistral, Together, Fireworks and any OpenAI-compatible endpoint. The provider may charge you for use. If it's slow or unavailable, you get the text cleaned up on your computer instead. You can also use a local [Ollama](https://ollama.com) model, chosen in **AI Router**.
 
 ## Accuracy and speed
 
-Version 1.1.3 with the built-in English model, on an Apple Silicon Mac:
+Version 1.1.4 with the built-in English model, on an Apple Silicon Mac:
 
 | Condition | Words wrong |
 |---|---|
-| Normal, fast or quiet speech | 1.2% |
-| Noisy room | 2.9% |
-| Other people talking | 3.4% |
+| Normal, fast or quiet speech | 1.0–1.9% |
+| Noisy room | 3.4% |
+| Other people talking | 3.2% |
 
-Each sentence took about 0.09 seconds to recognise. The test uses 40 short sentences spoken by computer voices with added noise, so results with real voices, accents and microphones will differ. To run it yourself on a Mac:
+A typical sentence took about 0.09 seconds to recognise, or longer when the app listened twice. The test uses 40 short sentences spoken by computer voices with added noise, so results with real voices, accents and microphones will differ. To run it yourself on a Mac:
 
 ```bash
 sh scripts/fetch-model.sh
-cargo run --example accuracy --manifest-path src-tauri/Cargo.toml
+cargo run --release --example accuracy --manifest-path src-tauri/Cargo.toml
 ```
+
+For fewer mistakes, speak close to the microphone, add names to the **Dictionary**, or download a larger model on the **Local AI Models** page. Larger models are slower.
 
 ## Privacy
 
 - With the default settings, your audio and text are processed on your computer, and recordings aren't kept.
 - History, dictionary and settings are stored in a local database, which you can clear in the Privacy Center.
-- If you turn on a cloud provider, the text or audio for that task is sent to the provider you chose. API keys are stored in the macOS Keychain or Windows Credential Manager.
+- If you add an API key, your dictated text and dictionary words are sent to that provider to be improved. Your voice stays on your computer unless you choose Cloud or Hybrid mode in AI Router. You can turn this off in Cloud Providers. API keys are stored in the macOS Keychain or Windows Credential Manager.
 - Downloading extra speech models needs an internet connection.
 
-Supported cloud providers: OpenAI, Claude, Gemini, DeepSeek, Groq, OpenRouter, Mistral, Together, Fireworks, and custom endpoints. You can also use a local [Ollama](https://ollama.com) model.
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Text is copied but not typed (Mac) | Turn on AMIYO FLOW under **System Settings > Privacy & Security > Accessibility**. If it's already on, remove it, add it again and restart the app. |
+| Nothing is recorded | Allow the microphone in your system's privacy settings, and check the chosen microphone in **Settings**. |
+| The hotkey does nothing | Another app may be using it. Choose a different one in **Settings**. |
+| Names are spelled wrong | Add them to the **Dictionary**. |
+| It stops before you finish | Choose a longer pause in **Settings**. |
 
 ## Build from source
 

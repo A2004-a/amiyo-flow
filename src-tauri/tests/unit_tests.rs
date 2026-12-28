@@ -404,10 +404,11 @@ fn test_cloud_providers_catalog() {
     use amiyo_flow_lib::ai::providers::list_supported_cloud_providers;
 
     let providers = list_supported_cloud_providers();
-    assert_eq!(providers.len(), 10, "Must support all 10 standard cloud providers");
+    assert_eq!(providers.len(), 11, "Must support all 11 cloud providers");
 
     let ids: Vec<&str> = providers.iter().map(|p| p.id.as_str()).collect();
     assert!(ids.contains(&"openai"));
+    assert!(ids.contains(&"nvidia"));
     assert!(ids.contains(&"deepseek"));
     assert!(ids.contains(&"anthropic"));
     assert!(ids.contains(&"gemini"));
@@ -851,10 +852,10 @@ async fn test_autonomous_voice_control_and_style_directives() {
     assert!(bullets_transformed.contains("- Documentation"));
 
     // 5. Email formatting
-    let email_transformed = transform_to_email_format("please review the pull request for the autonomous voice control feature");
-    assert!(email_transformed.contains("Subject: please review the pull request for"));
-    assert!(email_transformed.contains("Hi team,"));
-    assert!(email_transformed.contains("Best regards,\nAmiyo Garai"));
+    let email_transformed = transform_to_email_format("please review the pull request for the autonomous voice control feature", "Best regards,\nSam");
+    assert!(email_transformed.contains("Subject: please review the pull request\n"));
+    assert!(email_transformed.contains("Hello,"));
+    assert!(email_transformed.ends_with("Best regards,\nSam"));
 
     // 6. Full end-to-end cleaning pipeline with spoken prompt directive overriding default style
     let cleaned_prompt = clean_transcript_with_options(
