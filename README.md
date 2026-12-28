@@ -29,33 +29,32 @@ This runs on your computer, without an AI service. It removes slips like these a
 
 ## Download
 
-| | Mac | Windows |
-|---|---|---|
-| **Get it** | Coming soon. For now, [build it yourself](#build-from-source) | [**Latest Windows build**](https://github.com/A2004-a/amiyo-flow/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) |
-| **File** | `.dmg`, about 65 MB | `.exe` installer in a `.zip`, about 5 MB |
-| **Works on** | macOS 11 or newer, Apple Silicon (M1 or newer) | Windows 10 or 11, 64-bit |
-| **Speech recognition** | Included | [Install separately](#windows) |
-| **Listens again when speech is unclear** | Yes | No |
-| **Then** | [Set up on Mac](#macos) | [Set up on Windows](#windows) |
+| Download | File type | For | Size |
+|---|---|---|---|
+| [**AMIYO FLOW for Mac**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Mac.dmg) | `.dmg` | macOS 11 or newer, Apple Silicon (M1 or newer) | 62 MB |
+| [**AMIYO FLOW for Windows**](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Windows.exe) | `.exe` | Windows 10 or 11, 64-bit | 5 MB |
+| [Source code](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.zip) | `.zip` | Building it yourself | 6 MB |
+| [Source code](https://github.com/A2004-a/amiyo-flow/archive/refs/heads/main.tar.gz) | `.tar.gz` | Building it yourself | 6 MB |
+| [Checksums](https://github.com/A2004-a/amiyo-flow/releases/latest/download/SHA256SUMS.txt) | `.txt` | Checking that a download isn't damaged | 1 KB |
 
-For Windows, sign in to GitHub, open the newest run in the list and download **amiyo-flow-windows-installer** under **Artifacts**.
+After downloading, follow the steps for [Mac](#macos) or [Windows](#windows). Speech recognition is included on Mac. On Windows, you install it separately.
 
 <details>
-<summary><b>Speech models you can add</b></summary>
+<summary><b>Speech model files (.bin)</b></summary>
 
-The Mac app comes with Base (English). To add another model, open **Local AI Models** in the app.
+The Mac app already includes Base (English). The easiest way to add another model is **Local AI Models** in the app, which downloads it for you.
 
-| Model | Size | Languages | Good for |
-|---|---|---|---|
-| Tiny | 31 MB | English | Older computers |
-| **Base** (included on Mac) | 57 MB | English | Everyday dictation |
-| Small | 181 MB | English | Accents and noise, but slower |
-| Medium | 514 MB | English | More accurate than Small, but clearly slower |
-| Base | 57 MB | 99 languages | Quick dictation, including Hindi and Bengali |
-| Small | 181 MB | 99 languages | More accurate than Base, but slower |
-| Medium | 514 MB | 99 languages | More accurate than Small, but clearly slower |
-| Large v3 Turbo | 547 MB | 99 languages | The strongest multilingual model, for fast computers |
-| Distil-Large v3 | 1.4 GB | English | A faster version of the Large model |
+| Model | Languages | Good for | Size | File |
+|---|---|---|---|---|
+| Tiny | English | Older computers | 31 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q5_1.bin) |
+| **Base** | English | Everyday dictation | 57 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin) |
+| Small | English | Accents and noise, but slower | 181 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin) |
+| Medium | English | More accurate than Small, but clearly slower | 514 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin) |
+| Base | 99 languages | Quick dictation, including Hindi and Bengali | 57 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin) |
+| Small | 99 languages | More accurate than Base, but slower | 181 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin) |
+| Medium | 99 languages | More accurate than Small, but clearly slower | 514 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin) |
+| Large v3 Turbo | 99 languages | The strongest multilingual model, for fast computers | 547 MB | [Download](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin) |
+| Distil-Large v3 | English | A faster version of the Large model | 1.4 GB | [Download](https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin) |
 
 </details>
 
@@ -81,9 +80,7 @@ The Mac app comes with Base (English). To add another model, open **Local AI Mod
 
 ### macOS
 
-[Build the installer](#build-from-source) first. A ready-made download is coming soon.
-
-1. Open `AMIYO FLOW_1.1.4_aarch64.dmg` and drag **AMIYO FLOW** to Applications.
+1. Download [AMIYO-FLOW-Mac.dmg](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Mac.dmg), open it and drag **AMIYO FLOW** to Applications.
 2. The app isn't notarized by Apple. If macOS blocks it, go to **System Settings > Privacy & Security** and click **Open Anyway**.
 3. Allow **Microphone** when asked.
 4. Turn on AMIYO FLOW under **System Settings > Privacy & Security > Accessibility**, so it can type into other apps. Without this, your text is copied to the clipboard instead.
@@ -94,8 +91,8 @@ Speech recognition and an English model are included. For other languages, [add 
 
 ### Windows
 
-1. Download the installer from the [table above](#download) and unzip it, or [build it yourself](#build-from-source).
-2. Run the installer.
+1. Download [AMIYO-FLOW-Windows.exe](https://github.com/A2004-a/amiyo-flow/releases/latest/download/AMIYO-FLOW-Windows.exe) and run it.
+2. The installer isn't signed. If Windows shows a warning, click **More info**, then **Run anyway**.
 3. Install a speech engine, because the Windows version doesn't include one.
 
 Either of these speech engines works:
