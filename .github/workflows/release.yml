@@ -8,6 +8,10 @@ on:
       tag:
         description: Tag of the draft release, such as v1.1.4
         required: true
+      mac:
+        description: Build the Mac installer (turn off when GitHub has no Mac machine free, and attach your own)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,6 +19,7 @@ permissions:
 jobs:
   mac:
     name: Mac (.dmg)
+    if: inputs.mac
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -68,6 +73,7 @@ jobs:
   attach:
     name: Attach to the draft release
     needs: [mac, windows]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && (needs.mac.result == 'success' || !inputs.mac) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,4 +96,4 @@ jobs:
           cd files
           sha256sum AMIYO-FLOW-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release upload "$TAG" AMIYO-FLOW-Mac.dmg AMIYO-FLOW-Windows.exe SHA256SUMS.txt --clobber
+          gh release upload "$TAG" * --clobber
